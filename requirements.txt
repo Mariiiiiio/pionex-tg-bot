@@ -1,0 +1,27 @@
+# Telegram bot framework
+python-telegram-bot[ext]==21.7
+
+# Claude AI SDK
+anthropic>=0.40.0
+
+# Async HTTP client
+httpx==0.27.2
+
+# Settings management
+pydantic==2.9.2
+pydantic-settings==2.6.1
+
+# Structured logging
+loguru==0.7.2
+
+# Environment variables
+python-dotenv==1.0.1
+
+# Utilities
+tenacity==9.0.0  # 重試機制
+
+# Dev dependencies
+pytest==8.3.3
+pytest-asyncio==0.24.0
+ruff==0.7.4
+mypy==1.13.0
