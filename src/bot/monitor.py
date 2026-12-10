@@ -6,9 +6,11 @@
 監控條件：
 - 價格在區間上方 8% 內 / 下方 8% 內 → 提醒
 - 價格突破區間 → 緊急警示
+- 合約網格距強平低於 15% → 緊急警示
 """
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -24,7 +26,24 @@ _last_state: dict[str, str] = {}
 _ADVICE = {
     "above": "建議：上調網格上限或等待回落。",
     "below": "建議：確認是否觸發止損，或重新設定區間。",
+    "near_liq": "建議：追加保證金、減倉或關閉機器人。",
 }
+LIQ_ALERT_DISTANCE = Decimal("0.15")
+
+
+def liq_distance(price: Decimal, trend: str, liq_down: Any, liq_up: Any) -> Decimal | None:
+    """現價到強平價的距離（比例）。做多看下方、做空看上方、中性兩側取近的。無法計算時回傳 None。"""
+    sides = {"long": [liq_down], "short": [liq_up], "no_trend": [liq_down, liq_up]}.get(trend, [])
+    dists = []
+    for liq in sides:
+        try:
+            v = Decimal(str(liq))
+        except (InvalidOperation, TypeError):
+            return None
+        if v <= 0:
+            return None
+        dists.append(abs(price - v) / price)
+    return min(dists) if dists else None
 
 
 def classify(price: float, lower: float, upper: float) -> tuple[str, str, str]:
@@ -60,20 +79,48 @@ async def bot_price_status(pionex: PionexClient, bot_order: dict[str, Any]) -> d
             "state": state, "icon": icon, "note": note}
 
 
+async def futures_status(pionex: PionexClient, bot_order: dict[str, Any]) -> dict[str, Any] | None:
+    """合約網格：強平距離優先，其次才是區間位置。"""
+    base = bot_order.get("base", "").removesuffix(".PERP")
+    data = bot_order.get("buOrderData") or {}
+    upper, lower = float(data.get("top") or 0), float(data.get("bottom") or 0)
+    if not base or upper <= lower or lower <= 0:
+        return None
+    price = await pionex.get_price(f"{base}_USDT_PERP")
+    dist = liq_distance(price, data.get("trend", ""), data.get("estimateLiquidationPriceDown"),
+                        data.get("estimateLiquidationPriceUp"))
+    state, icon, note = classify(float(price), lower, upper)
+    note += f"｜距強平 {dist:.1%}" if dist is not None else "｜強平距離未知"
+    if dist is not None and dist < LIQ_ALERT_DISTANCE:
+        state, icon = "near_liq", "🚨"
+    return {"symbol": f"{base}.PERP（{data.get('trend')} {data.get('leverage')}x）", "price": float(price),
+            "lower": lower, "upper": upper, "state": state, "icon": icon, "note": note}
+
+
+async def all_bot_statuses(pionex: PionexClient) -> list[tuple[str, dict[str, Any] | None | Exception]]:
+    """(buOrderId, 狀態)。現貨與合約網格都包含；單一機器人查詢失敗以 Exception 表示。"""
+    spot = await pionex.list_spot_grid_orders("running")
+    futures = await pionex.list_bot_orders("futures_grid")
+    out: list[tuple[str, dict[str, Any] | None | Exception]] = []
+    for bot_order, fn in [(b, bot_price_status) for b in spot] + [(b, futures_status) for b in futures]:
+        try:
+            out.append((bot_order.get("buOrderId", ""), await fn(pionex, bot_order)))
+        except Exception as e:
+            out.append((bot_order.get("buOrderId", ""), e))
+    return out
+
+
 async def _check_bots(bot: Bot, pionex: PionexClient, user_ids: list[int]) -> None:
     """檢查所有運行中的機器人，狀態變成異常時發送 Telegram 警示。"""
     try:
-        bots = await pionex.list_spot_grid_orders("running")
+        statuses = await all_bot_statuses(pionex)
     except Exception as e:
         logger.warning(f"監控：取得機器人列表失敗：{e}")
         return
 
-    for bot_order in bots:
-        bu_order_id = bot_order.get("buOrderId", "")
-        try:
-            s = await bot_price_status(pionex, bot_order)
-        except Exception as e:
-            logger.warning(f"監控：檢查機器人 {bu_order_id} 失敗：{e}")
+    for bu_order_id, s in statuses:
+        if isinstance(s, Exception):
+            logger.warning(f"監控：檢查機器人 {bu_order_id} 失敗：{s}")
             continue
         if not s or _last_state.get(bu_order_id) == s["state"]:
             continue

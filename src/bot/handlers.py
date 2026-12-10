@@ -22,7 +22,7 @@ from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
 
 from src.ai.agent import AIAgent
-from src.bot.monitor import bot_price_status
+from src.bot.monitor import all_bot_statuses
 from src.config import settings
 from src.utils.exceptions import UnauthorizedError
 from src.futures import Signal, record_signal
@@ -296,18 +296,15 @@ async def monitor_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     )
 
     try:
-        bots = await pionex_client.list_spot_grid_orders("running")
-        if not bots:
+        statuses = await all_bot_statuses(pionex_client)
+        if not statuses:
             await update.effective_message.reply_text("目前沒有運行中的機器人，無需監控。")
             return
 
-        lines = [f"共 {len(bots)} 個機器人：\n"]
-        for bot_order in bots:
-            bu_order_id = bot_order.get("buOrderId", "?")
-            try:
-                st = await bot_price_status(pionex_client, bot_order)
-            except Exception as e:
-                lines.append(f"❌ {bu_order_id} — 查詢失敗：{e}")
+        lines = [f"共 {len(statuses)} 個機器人：\n"]
+        for bu_order_id, st in statuses:
+            if isinstance(st, Exception):
+                lines.append(f"❌ {bu_order_id} — 查詢失敗：{st}")
                 continue
             if not st:
                 lines.append(f"❓ {bu_order_id} — 資料不完整")
