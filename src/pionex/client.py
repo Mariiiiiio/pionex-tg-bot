@@ -10,6 +10,7 @@ API 路徑版本：/api/v1/bot/orders/spotGrid/...（2025 版正確路徑）
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -158,6 +159,11 @@ class PionexClient:
             "/api/v1/market/tickers",
             params={"symbol": symbol},
         )
+
+    async def get_price(self, symbol: str) -> Decimal:
+        """最新成交價。合約用 BTC_USDT_PERP 格式。"""
+        data = await self._request("GET", "/api/v1/market/tickers", params={"symbol": symbol})
+        return Decimal(data["tickers"][0]["close"])
 
     async def get_klines(
         self,
@@ -394,3 +400,70 @@ class PionexClient:
             body={"buOrderId": bu_order_id, "quoteInvest": str(quote_invest)},
             signed=True,
         )
+
+    # ---- 合約網格 ----
+    # 欄位型別對照官方 MCP 套件 @pionex/pionex-trade-mcp 與 Pionex Bot API 文件：
+    # 價格與投資額是字串，row、leverage、保證金 amount、reduceNum 是數字。
+
+    async def _futures_grid(self, endpoint: str, body: dict[str, Any]) -> dict[str, Any]:
+        return await self._request("POST", f"/api/v1/bot/orders/futuresGrid/{endpoint}", body=body, signed=True)
+
+    @staticmethod
+    def futures_grid_create_body(
+        base: str, trend: str, leverage: int, top: Any, bottom: Any, row: int, quote_investment: Any,
+        grid_type: str = "arithmetic", quote: str = "USDT",
+    ) -> dict[str, Any]:
+        base = base if base.endswith(".PERP") else f"{base}.PERP"
+        return {
+            "base": base,
+            "quote": quote,
+            "buOrderData": {
+                "top": str(top),
+                "bottom": str(bottom),
+                "row": int(row),
+                "grid_type": grid_type,
+                "trend": trend,
+                "leverage": int(leverage),
+                "quoteInvestment": str(quote_investment),
+            },
+        }
+
+    async def futures_grid_check_params(self, body: dict[str, Any]) -> dict[str, Any]:
+        return await self._futures_grid("checkParams", body)
+
+    async def futures_grid_create(self, body: dict[str, Any]) -> dict[str, Any]:
+        return await self._futures_grid("create", body)
+
+    async def get_futures_grid_order(self, bu_order_id: str) -> dict[str, Any]:
+        return await self._request(
+            "GET", "/api/v1/bot/orders/futuresGrid/order", params={"buOrderId": bu_order_id}, signed=True
+        )
+
+    async def futures_grid_cancel(self, bu_order_id: str, close_sell_model: str = "TO_USDT") -> dict[str, Any]:
+        return await self._futures_grid("cancel", {"buOrderId": bu_order_id, "closeSellModel": close_sell_model})
+
+    async def futures_grid_pause(self, bu_order_id: str, *, check: bool) -> dict[str, Any]:
+        return await self._futures_grid("pauseCheck" if check else "pause",
+                                        {"buOrderId": bu_order_id, "mode": "immediate"})
+
+    async def futures_grid_resume(self, bu_order_id: str, *, check: bool) -> dict[str, Any]:
+        return await self._futures_grid("resumeCheck" if check else "resume", {"buOrderId": bu_order_id})
+
+    async def futures_grid_margin(self, bu_order_id: str, amount: float, *, add: bool, check: bool) -> dict[str, Any]:
+        endpoint = ("addMargin" if add else "reduceMargin") + ("Check" if check else "")
+        body: dict[str, Any] = {"buOrderId": bu_order_id, "amount": float(amount)}
+        if not check:
+            body["coin"] = "USDT"
+        return await self._futures_grid(endpoint, body)
+
+    async def futures_grid_reduce(self, bu_order_id: str, reduce_num: int, open_price: str, *,
+                                  check: bool) -> dict[str, Any]:
+        return await self._futures_grid("reduceCheck" if check else "reduce",
+                                        {"buOrderId": bu_order_id, "reduceNum": int(reduce_num), "openPrice": open_price})
+
+    async def futures_grid_invest_in(self, bu_order_id: str, quote_investment: float, open_price: float, *,
+                                     check: bool) -> dict[str, Any]:
+        return await self._futures_grid("adjustParamsCheck" if check else "adjustParams", {
+            "buOrderId": bu_order_id, "type": "invest_in", "extraMargin": False,
+            "quoteInvestment": float(quote_investment), "openPrice": float(open_price),
+        })
