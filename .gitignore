@@ -15,3 +15,6 @@ logs/
 dist/
 build/
 *.egg-info/
+
+# 測試只保留在本機
+tests/
