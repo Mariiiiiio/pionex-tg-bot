@@ -9,6 +9,7 @@ from telegram.ext import (
     filters,
 )
 
+from src import ora
 from src.ai.agent import AIAgent
 from src.bot.handlers import (
     balance_command,
@@ -69,7 +70,10 @@ def build_application() -> Application:
 
 
 async def _startup_hook(application: Application) -> None:
-    """應用程式啟動後，若有授權用戶則啟動價格監控 daemon。"""
+    """應用程式啟動後，若有授權用戶則啟動價格監控 daemon 與 Ora 訊號接收。"""
+    if settings.ora_signal_key and settings.allowed_user_ids:
+        application.job_queue.run_repeating(ora.poll, interval=settings.ora_poll_seconds, first=5)
+        logger.info(f"Ora 訊號接收已啟動：{settings.ora_url}，模式 {settings.ora_mode}")
     if not settings.allowed_user_ids:
         logger.info("未設定 ALLOWED_USER_IDS，跳過監控 daemon")
         return
