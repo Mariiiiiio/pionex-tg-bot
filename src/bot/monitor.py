@@ -1,16 +1,15 @@
 """價格監控 daemon。
 
-定期檢查運行中的網格機器人，當價格突破網格區間時透過 Telegram 發送警示。
-使用 APScheduler 在背景異步執行，不影響主要 bot 功能。
+定期檢查運行中的網格機器人，當價格接近或突破網格區間時透過 Telegram 發送警示。
+同一機器人只在狀態「改變」時通知一次，不會每 15 分鐘重複洗版。
 
-支援的監控條件：
-- 價格接近上限（超過 95%）→ 警示可考慮上調區間
-- 價格接近下限（低於 5%） → 警示可考慮下調區間或止損
-- 價格完全突破區間       → 緊急警示
+監控條件：
+- 價格在區間上方 8% 內 / 下方 8% 內 → 提醒
+- 價格突破區間 → 緊急警示
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from telegram import Bot
@@ -18,104 +17,81 @@ from telegram import Bot
 from src.pionex.client import PionexClient
 from src.utils.logger import logger
 
-if TYPE_CHECKING:
-    pass
-
 _scheduler: AsyncIOScheduler | None = None
+# ponytail: 狀態存在記憶體，重啟後會對異常中的機器人再通知一次
+_last_state: dict[str, str] = {}
+
+_ADVICE = {
+    "above": "建議：上調網格上限或等待回落。",
+    "below": "建議：確認是否觸發止損，或重新設定區間。",
+}
+
+
+def classify(price: float, lower: float, upper: float) -> tuple[str, str, str]:
+    """回傳 (state, icon, 說明)。state: above / below / near_top / near_bottom / ok"""
+    ratio = (price - lower) / (upper - lower)
+    if price > upper:
+        return "above", "🚨", "突破上限"
+    if price < lower:
+        return "below", "🚨", "跌破下限"
+    if ratio >= 0.92:
+        return "near_top", "⚠️", f"接近上限（區間內 {ratio * 100:.0f}%）"
+    if ratio <= 0.08:
+        return "near_bottom", "⚠️", f"接近下限（區間內 {ratio * 100:.0f}%）"
+    return "ok", "✅", f"正常（區間內 {ratio * 100:.0f}%）"
+
+
+async def bot_price_status(pionex: PionexClient, bot_order: dict[str, Any]) -> dict[str, Any] | None:
+    """查詢單一機器人的現價與區間狀態，資料不完整時回傳 None。"""
+    base, quote = bot_order.get("base", ""), bot_order.get("quote", "")
+    data = bot_order.get("buOrderData") or {}
+    upper, lower = float(data.get("top") or 0), float(data.get("bottom") or 0)
+    if not base or not quote or upper <= lower or lower <= 0:
+        return None
+
+    symbol = f"{base}_{quote}"
+    tickers = (await pionex.get_ticker(symbol)).get("tickers", [])
+    price = float(tickers[0].get("close", 0)) if tickers else 0
+    if price <= 0:
+        return None
+
+    state, icon, note = classify(price, lower, upper)
+    return {"symbol": symbol, "price": price, "lower": lower, "upper": upper,
+            "state": state, "icon": icon, "note": note}
 
 
 async def _check_bots(bot: Bot, pionex: PionexClient, user_ids: list[int]) -> None:
-    """檢查所有運行中的機器人，價格接近邊界時發送 Telegram 警示。"""
-    if not user_ids:
-        return
-
+    """檢查所有運行中的機器人，狀態變成異常時發送 Telegram 警示。"""
     try:
         bots = await pionex.list_spot_grid_orders("running")
     except Exception as e:
         logger.warning(f"監控：取得機器人列表失敗：{e}")
         return
 
-    if not bots:
-        return
-
     for bot_order in bots:
+        bu_order_id = bot_order.get("buOrderId", "")
         try:
-            await _check_single_bot(bot, pionex, bot_order, user_ids)
+            s = await bot_price_status(pionex, bot_order)
         except Exception as e:
-            logger.warning(f"監控：檢查機器人 {bot_order.get('buOrderId', '?')} 失敗：{e}")
+            logger.warning(f"監控：檢查機器人 {bu_order_id} 失敗：{e}")
+            continue
+        if not s or _last_state.get(bu_order_id) == s["state"]:
+            continue
+        _last_state[bu_order_id] = s["state"]
+        if s["state"] == "ok":
+            continue
 
-
-async def _check_single_bot(
-    bot: Bot,
-    pionex: PionexClient,
-    bot_order: dict[str, Any],
-    user_ids: list[int],
-) -> None:
-    bu_order_id = bot_order.get("buOrderId", "")
-    base = bot_order.get("base", "")
-    quote = bot_order.get("quote", "")
-    if not base or not quote or not bu_order_id:
-        return
-
-    symbol = f"{base}_{quote}"
-
-    # 上下限直接從 list 回應的 buOrderData 取得，不需再打一次 API
-    bu_order_data = bot_order.get("buOrderData") or {}
-    upper = float(bu_order_data.get("top") or 0)
-    lower = float(bu_order_data.get("bottom") or 0)
-    if upper == 0 or lower == 0:
-        return
-
-    # 取得現價
-    ticker_data = await pionex.get_ticker(symbol)
-    tickers = ticker_data.get("tickers", [])
-    if not tickers:
-        return
-    current_price = float(tickers[0].get("close", 0))
-    if current_price == 0:
-        return
-
-    price_range = upper - lower
-    ratio = (current_price - lower) / price_range  # 0.0 = 下限，1.0 = 上限
-
-    msg: str | None = None
-
-    if current_price > upper:
         msg = (
-            f"🚨 **網格警示：價格突破上限**\n"
-            f"機器人：`{bu_order_id[:12]}...`\n"
-            f"交易對：{symbol}\n"
-            f"現價：{current_price:,.2f} USDT\n"
-            f"上限：{upper:,.2f} USDT\n\n"
-            f"建議：上調網格上限或等待回落。"
+            f"{s['icon']} 網格警示：{s['note']}\n"
+            f"機器人：{bu_order_id}\n"
+            f"交易對：{s['symbol']}\n"
+            f"現價：{s['price']:,.2f}｜區間 {s['lower']:,.2f} ~ {s['upper']:,.2f}\n"
+            f"{_ADVICE.get(s['state'], '')}"
         )
-    elif current_price < lower:
-        msg = (
-            f"🚨 **網格警示：價格跌破下限**\n"
-            f"機器人：`{bu_order_id[:12]}...`\n"
-            f"交易對：{symbol}\n"
-            f"現價：{current_price:,.2f} USDT\n"
-            f"下限：{lower:,.2f} USDT\n\n"
-            f"建議：確認是否觸發止損，或重新設定區間。"
-        )
-    elif ratio >= 0.92:
-        msg = (
-            f"⚠️ **網格提醒：價格接近上限**\n"
-            f"機器人：`{bu_order_id[:12]}...`\n"
-            f"現價 {current_price:,.2f}，距上限 {upper:,.2f} 僅剩 {(1-ratio)*100:.1f}%"
-        )
-    elif ratio <= 0.08:
-        msg = (
-            f"⚠️ **網格提醒：價格接近下限**\n"
-            f"機器人：`{bu_order_id[:12]}...`\n"
-            f"現價 {current_price:,.2f}，距下限 {lower:,.2f} 僅剩 {ratio*100:.1f}%"
-        )
-
-    if msg:
         for uid in user_ids:
             try:
-                await bot.send_message(chat_id=uid, text=msg, parse_mode="Markdown")
-                logger.info(f"監控警示已發送給用戶 {uid}：{symbol}")
+                await bot.send_message(chat_id=uid, text=msg)
+                logger.info(f"監控警示已發送給用戶 {uid}：{s['symbol']}")
             except Exception as e:
                 logger.warning(f"發送監控警示失敗（uid={uid}）：{e}")
 
@@ -126,17 +102,7 @@ def start_monitor(
     user_ids: list[int],
     interval_minutes: int = 15,
 ) -> AsyncIOScheduler:
-    """啟動背景監控排程器。
-
-    Args:
-        bot: Telegram Bot 實例
-        pionex: Pionex client 實例
-        user_ids: 要發送警示的 Telegram user ID 列表
-        interval_minutes: 檢查間隔（分鐘），預設 15 分鐘
-
-    Returns:
-        已啟動的 scheduler 實例（呼叫 .shutdown() 可停止）
-    """
+    """啟動背景監控排程器。"""
     global _scheduler
     _scheduler = AsyncIOScheduler()
     _scheduler.add_job(

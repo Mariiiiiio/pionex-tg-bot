@@ -56,7 +56,7 @@ Bot:  ✅ Grid bot created — ID: bu_xxxxxxxx
 ### Prerequisites
 
 - Python 3.11+
-- A [Pionex](https://www.pionex.com) account with API key (Read + Trade permissions only — **never Withdraw**)
+- A [Pionex](https://www.pionex.com) account with API key (Read + Bot Reading + Bot Trading — **never Withdraw**)
 - A [Telegram Bot Token](https://t.me/BotFather) from `@BotFather`
 - An [Anthropic API Key](https://console.anthropic.com/settings/keys)
 
@@ -203,7 +203,7 @@ pionex-tg-bot/
 | `PIONEX_API_KEY` | ✅ | — | From Pionex → API Management |
 | `PIONEX_API_SECRET` | ✅ | — | Paired with API Key |
 | `ALLOWED_USER_IDS` | ✅ | — | Comma-separated Telegram user IDs |
-| `CLAUDE_MODEL` | ❌ | `claude-sonnet-4-6` | Claude model ID |
+| `CLAUDE_MODEL` | ❌ | `claude-opus-5-5` | Claude model ID |
 | `LOG_LEVEL` | ❌ | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
 | `CONFIRM_MODE` | ❌ | `large_only` | `always` / `never` / `large_only` |
 | `LARGE_ORDER_THRESHOLD_USDT` | ❌ | `500` | Confirmation threshold (USDT) |
@@ -271,7 +271,7 @@ tests/test_config.py::test_allowed_user_ids_comma_sep...    PASSED
 
 - **`.env` is git-ignored** — never committed
 - **Allowlist** — only `ALLOWED_USER_IDS` can interact; all others are silently rejected
-- **No Withdraw permission** — API key should have Read + Trade only
+- **No Withdraw permission** — API key should have Read + Bot Reading + Bot Trading only
 - **IP Whitelist** — enable on Pionex after deploying to lock down your key
 - **Confirmation required** — write operations (create, cancel, adjust) always ask before executing
 - **Prompt injection resistant** — system prompt explicitly rejects attempts to override instructions

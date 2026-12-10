@@ -5,17 +5,24 @@
 - /help：說明
 - /status：列出運行中的機器人
 - /reset：清空對話歷史
+- /balance：查詢餘額
+- /monitor：價格監控狀態
 - 自然語言訊息：交給 Claude AI agent 處理
+- 寫入操作的 ✅/❌ 按鈕：confirm_callback
 """
 from __future__ import annotations
 
+import time
+import uuid
+from collections import deque
 from typing import Any
 
-from telegram import Update
-from telegram.constants import ChatAction, ParseMode
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
 
 from src.ai.agent import AIAgent
+from src.bot.monitor import bot_price_status
 from src.config import settings
 from src.utils.exceptions import UnauthorizedError
 from src.utils.logger import logger
@@ -54,8 +61,16 @@ HELP_MESSAGE = """📋 可用指令
 • 「把 bu_xxx 的上限調到 90000」
 
 ⚠️ 安全提醒
-所有建立或取消機器人的操作都會先列出參數讓你確認，
-確認後才會實際執行。"""
+建立、調整、追加投資、提取利潤、關閉機器人前，
+都會跳出 ✅/❌ 按鈕，按下確認才會實際執行。"""
+
+TOOL_LABELS = {
+    "create_spot_grid_bot": "建立網格機器人",
+    "cancel_bot": "關閉網格機器人",
+    "extract_profit": "提取利潤",
+    "adjust_spot_grid_bot": "調整網格參數",
+    "invest_in_bot": "追加投資",
+}
 
 
 def authorize(func):
@@ -66,7 +81,8 @@ def authorize(func):
         if not user:
             return
 
-        if settings.allowed_user_ids and user.id not in settings.allowed_user_ids:
+        # 白名單為空時全部拒絕（fail closed），避免任何人都能動用資金
+        if user.id not in settings.allowed_user_ids:
             logger.warning(f"未授權用戶嘗試存取：{user.id} ({user.username})")
             if update.effective_message:
                 await update.effective_message.reply_text(
@@ -113,7 +129,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         chat_id=update.effective_chat.id, action=ChatAction.TYPING
     )
 
-    response, _ = await agent.chat("列出我目前所有運行中的網格機器人，用簡潔的表格呈現。")
+    response, *_ = await agent.chat("列出我目前所有運行中的網格機器人，用簡潔的表格呈現。")
     await update.effective_message.reply_text(response)
 
 
@@ -128,7 +144,7 @@ async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         chat_id=update.effective_chat.id, action=ChatAction.TYPING
     )
 
-    response, _ = await agent.chat("查詢我的帳戶餘額，只列出有餘額的幣種。")
+    response, *_ = await agent.chat("查詢我的帳戶餘額，只列出有餘額的幣種。")
     await update.effective_message.reply_text(response)
 
 
@@ -146,30 +162,82 @@ async def chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     user = update.effective_user
     logger.info(f"User {user.id if user else '?'}: {user_text[:100]}")
 
+    user_data = context.user_data if context.user_data is not None else {}
+    if _rate_limited(user_data):
+        await message.reply_text(f"⏳ 請求太頻繁，每分鐘上限 {settings.rate_limit_per_minute} 次，請稍後再試。")
+        return
+
     agent: AIAgent = context.bot_data["agent"]
-    history: list[dict[str, Any]] = (
-        context.user_data.get("history", []) if context.user_data is not None else []
-    )
+    history: list[dict[str, Any]] = user_data.get("history", [])
 
     await context.bot.send_chat_action(
         chat_id=update.effective_chat.id, action=ChatAction.TYPING
     )
 
     try:
-        response_text, new_history = await agent.chat(user_text, history)
-    except Exception as e:
+        response_text, new_history, pending = await agent.chat(user_text, history)
+    except Exception:
         logger.exception("AI agent 執行失敗")
-        await message.reply_text(f"❌ 系統錯誤：{type(e).__name__}\n請稍後再試或輸入 /reset")
+        await message.reply_text("❌ 系統錯誤，請稍後再試或輸入 /reset")
         return
 
-    if context.user_data is not None:
-        context.user_data["history"] = new_history[-20:]
+    user_data["history"] = new_history
 
-    if len(response_text) <= 4000:
-        await message.reply_text(response_text)
+    for i in range(0, len(response_text), 4000):
+        await message.reply_text(response_text[i : i + 4000])
+
+    for action in pending:
+        action_id = uuid.uuid4().hex[:8]
+        user_data.setdefault("pending", {})[action_id] = action
+        params = "\n".join(f"• {k}: {v}" for k, v in action["input"].items() if v is not None)
+        await message.reply_text(
+            f"⚠️ 請確認：{TOOL_LABELS.get(action['tool'], action['tool'])}\n{params}",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("✅ 確認執行", callback_data=f"ok:{action_id}"),
+                InlineKeyboardButton("❌ 取消", callback_data=f"no:{action_id}"),
+            ]]),
+        )
+
+
+def _rate_limited(user_data: dict[str, Any]) -> bool:
+    """每用戶每分鐘最多 rate_limit_per_minute 次（滑動視窗）。"""
+    now = time.monotonic()
+    stamps: deque[float] = user_data.setdefault("stamps", deque())
+    while stamps and now - stamps[0] > 60:
+        stamps.popleft()
+    if len(stamps) >= settings.rate_limit_per_minute:
+        return True
+    stamps.append(now)
+    return False
+
+
+@authorize
+async def confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """處理寫入操作的 ✅/❌ 按鈕。"""
+    query = update.callback_query
+    if not query or not query.data:
+        return
+    await query.answer()
+
+    user_data = context.user_data if context.user_data is not None else {}
+    choice, _, action_id = query.data.partition(":")
+    action = user_data.get("pending", {}).pop(action_id, None)
+    if not action:
+        await query.edit_message_text("⌛ 此確認已失效（已處理過或 bot 已重啟），請重新下指令。")
+        return
+
+    label = TOOL_LABELS.get(action["tool"], action["tool"])
+    if choice != "ok":
+        note = f"用戶按下取消，未執行「{label}」。"
+        await query.edit_message_text(f"❌ 已取消：{label}")
     else:
-        for chunk in [response_text[i : i + 4000] for i in range(0, len(response_text), 4000)]:
-            await message.reply_text(chunk)
+        agent: AIAgent = context.bot_data["agent"]
+        result, is_error = await agent.execute(action["tool"], action["input"])
+        note = f"用戶已按鈕確認「{label}」，執行{'失敗' if is_error else '成功'}：{result}"
+        await query.edit_message_text(f"{'❌' if is_error else '✅'} {label}\n{result[:3500]}")
+
+    # 讓 AI 下一輪知道結果
+    user_data.setdefault("history", []).append({"role": "user", "content": f"[系統通知] {note}"})
 
 
 @authorize
@@ -178,8 +246,7 @@ async def monitor_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if not update.effective_message:
         return
 
-    from src.bot.monitor import _scheduler, _check_bots
-    from src.config import settings
+    from src.bot.monitor import _scheduler
 
     # 狀態報告
     if _scheduler and _scheduler.running:
@@ -200,7 +267,7 @@ async def monitor_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
 
     await context.bot.send_chat_action(
-        chat_id=update.effective_chat.id, action="typing"
+        chat_id=update.effective_chat.id, action=ChatAction.TYPING
     )
 
     try:
@@ -209,51 +276,22 @@ async def monitor_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             await update.effective_message.reply_text("目前沒有運行中的機器人，無需監控。")
             return
 
-        lines = [f"共 {len(bots)} 個機器人，逐一檢查中：\n"]
+        lines = [f"共 {len(bots)} 個機器人：\n"]
         for bot_order in bots:
             bu_order_id = bot_order.get("buOrderId", "?")
-            base = bot_order.get("base", "")
-            quote = bot_order.get("quote", "")
-            symbol = f"{base}_{quote}" if base and quote else "?"
-
             try:
-                # 上下限直接從 list 回應取得，不需再打一次 API
-                bu_data = bot_order.get("buOrderData") or {}
-                upper = float(bu_data.get("top") or 0)
-                lower = float(bu_data.get("bottom") or 0)
-
-                ticker_data = await pionex_client.get_ticker(symbol)
-                tickers = ticker_data.get("tickers", [])
-                price = float(tickers[0].get("close", 0)) if tickers else 0
-
-                if upper > 0 and lower > 0 and price > 0:
-                    ratio = (price - lower) / (upper - lower)
-                    if price > upper:
-                        icon = "🚨"
-                        note = "突破上限"
-                    elif price < lower:
-                        icon = "🚨"
-                        note = "跌破下限"
-                    elif ratio >= 0.92:
-                        icon = "⚠️"
-                        note = f"接近上限（{ratio*100:.0f}%）"
-                    elif ratio <= 0.08:
-                        icon = "⚠️"
-                        note = f"接近下限（{ratio*100:.0f}%）"
-                    else:
-                        icon = "✅"
-                        note = f"正常（區間內 {ratio*100:.0f}%）"
-
-                    lines.append(
-                        f"{icon} {symbol}\n"
-                        f"   現價 {price:,.2f}｜區間 {lower:,.0f}~{upper:,.0f}\n"
-                        f"   狀態：{note}"
-                    )
-                else:
-                    lines.append(f"❓ {symbol}（`{bu_order_id[:10]}...`）— 資料不完整")
-
+                st = await bot_price_status(pionex_client, bot_order)
             except Exception as e:
-                lines.append(f"❌ {symbol}（`{bu_order_id[:10]}...`）— 查詢失敗：{e}")
+                lines.append(f"❌ {bu_order_id} — 查詢失敗：{e}")
+                continue
+            if not st:
+                lines.append(f"❓ {bu_order_id} — 資料不完整")
+                continue
+            lines.append(
+                f"{st['icon']} {st['symbol']}\n"
+                f"   現價 {st['price']:,.2f}｜區間 {st['lower']:,.2f}~{st['upper']:,.2f}\n"
+                f"   狀態：{st['note']}"
+            )
 
         await update.effective_message.reply_text("\n\n".join(lines))
 

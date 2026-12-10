@@ -19,7 +19,7 @@
 
 - [ ] 登入 [pionex.com](https://www.pionex.com)
 - [ ] 帳戶設定 → API Management → Create API
-- [ ] 權限設定：✅ Read ✅ Trade ❌ Withdraw（**絕對不要勾這個**）
+- [ ] 權限設定：✅ Read ✅ Bot Reading ✅ Bot Trading ❌ Withdraw（**絕對不要勾這個**）
 - [ ] 啟用 IP 白名單（先填 `0.0.0.0/0` 待會測試完再縮緊）
 - [ ] 複製 API Key 與 Secret
 

@@ -19,6 +19,7 @@ python-dotenv==1.0.1
 
 # Utilities
 tenacity==9.0.0  # 重試機制
+apscheduler==3.10.4  # 價格監控排程
 
 # Dev dependencies
 pytest==8.3.3

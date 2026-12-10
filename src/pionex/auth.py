@@ -12,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import time
-from urllib.parse import urlencode
 
 
 def build_query_string(params: dict[str, str | int | float]) -> str:

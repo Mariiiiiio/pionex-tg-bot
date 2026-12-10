@@ -160,6 +160,15 @@ class PionexClient:
         )
         return data.get("klines", [])
 
+    async def get_symbol_info(self, symbol: str) -> list[dict[str, Any]]:
+        """取得交易對規則（精度、最小下單量等），也可用來確認交易對是否存在。"""
+        data = await self._request(
+            "GET",
+            "/api/v1/common/symbols",
+            params={"symbols": symbol},
+        )
+        return data.get("symbols", [])
+
     # ── 帳戶 API ──────────────────────────────────────────────────────────────
 
     async def get_balance(self) -> list[dict[str, Any]]:
@@ -206,13 +215,12 @@ class PionexClient:
         lower_price: float,
         grid_count: int,
         invest_quote: float,
+        grid_type: str = "arithmetic",
     ) -> dict[str, Any]:
-        """建立前驗證網格參數。
-
-        強烈建議在 create 之前先呼叫，避免無效參數造成資金鎖死。
+        """建立前驗證網格參數（此端點欄位為 snake_case）。
 
         Returns:
-            包含 minInvestment / maxInvestment / estimateFee 的驗證結果
+            包含 min_investment / max_investment / estimate_fee 的驗證結果
         """
         base, quote = _symbol_to_base_quote(symbol)
         return await self._request(
@@ -225,7 +233,7 @@ class PionexClient:
                     "top": str(upper_price),
                     "bottom": str(lower_price),
                     "row": grid_count,
-                    "grid_type": "arithmetic",
+                    "grid_type": grid_type,
                     "quote_total_investment": str(invest_quote),
                 },
             },
@@ -239,12 +247,20 @@ class PionexClient:
         lower_price: float,
         grid_count: int,
         invest_quote: float,
+        grid_type: str = "arithmetic",
         trigger_price: float | None = None,
+        trigger_direction: str | None = None,
         stop_loss: float | None = None,
+        take_profit: float | None = None,
+        close_sell_model: str | None = None,
     ) -> dict[str, Any]:
-        """建立現貨網格機器人。
+        """建立現貨網格機器人（此端點欄位為 camelCase）。
 
         ⚠️ 真實下單，會使用真實資金。建立前務必先呼叫 check_spot_grid_params。
+
+        Args:
+            trigger_direction: "up"（價格漲到 trigger_price 才啟動）或 "down"（跌到才啟動）
+            close_sell_model: 止盈/止損觸發後的處理：NOT_SELL / TO_QUOTE / TO_USDT
 
         Returns:
             包含 buOrderId 的 dict
@@ -254,14 +270,21 @@ class PionexClient:
             "top": str(upper_price),
             "bottom": str(lower_price),
             "row": grid_count,
-            "gridType": "arithmetic",
+            "gridType": grid_type,
             "quoteTotalInvestment": str(invest_quote),
         }
         if trigger_price is not None:
             bu_order_data["condition"] = str(trigger_price)
+            if trigger_direction:
+                bu_order_data["conditionDirection"] = "1" if trigger_direction == "up" else "-1"
         if stop_loss is not None:
             bu_order_data["lossStopType"] = "price"
             bu_order_data["lossStop"] = str(stop_loss)
+        if take_profit is not None:
+            bu_order_data["profitStopType"] = "price"
+            bu_order_data["profitStop"] = str(take_profit)
+        if close_sell_model:
+            bu_order_data["closeSellModel"] = close_sell_model
 
         return await self._request(
             "POST",
@@ -279,12 +302,9 @@ class PionexClient:
             signed=True,
         )
 
-    async def list_spot_grid_orders(
-        self,
-        status: str = "running",
-        limit: int = 50,
-    ) -> list[dict[str, Any]]:
+    async def list_spot_grid_orders(self, status: str = "running") -> list[dict[str, Any]]:
         """列出網格機器人。status: 'running' / 'finished'"""
+        # ponytail: 只取第一頁，機器人超過一頁再接 pageToken
         data = await self._request(
             "GET",
             "/api/v1/bot/orders",
@@ -293,24 +313,31 @@ class PionexClient:
         )
         return data.get("results") or []
 
-    async def cancel_spot_grid(self, bu_order_id: str) -> dict[str, Any]:
-        """取消並關閉現貨網格機器人。
+    async def cancel_spot_grid(
+        self,
+        bu_order_id: str,
+        close_sell_model: str = "NOT_SELL",
+    ) -> dict[str, Any]:
+        """關閉現貨網格機器人。⚠️ 不可逆。
 
-        ⚠️ 不可逆操作，所有部位會以市價平倉。
+        close_sell_model:
+            NOT_SELL（預設）：保留機器人內的幣，不賣出
+            TO_QUOTE：以市價把幣賣成計價幣（例如 USDT）
+            TO_USDT：以市價全部換成 USDT
         """
         return await self._request(
             "POST",
             "/api/v1/bot/orders/spotGrid/cancel",
-            body={"buOrderId": bu_order_id},
+            body={"buOrderId": bu_order_id, "closeSellModel": close_sell_model},
             signed=True,
         )
 
-    async def extract_spot_grid_profit(self, bu_order_id: str) -> dict[str, Any]:
-        """提取累積的網格利潤到主帳戶。"""
+    async def extract_spot_grid_profit(self, bu_order_id: str, amount: float) -> dict[str, Any]:
+        """提取指定金額的網格利潤到主帳戶（不會關閉機器人）。"""
         return await self._request(
             "POST",
             "/api/v1/bot/orders/spotGrid/profit",
-            body={"buOrderId": bu_order_id},
+            body={"buOrderId": bu_order_id, "amount": str(amount)},
             signed=True,
         )
 
@@ -319,20 +346,32 @@ class PionexClient:
         bu_order_id: str,
         upper_price: float | None = None,
         lower_price: float | None = None,
-        invest_increment: float | None = None,
+        grid_count: int | None = None,
+        quote_invest: float | None = None,
     ) -> dict[str, Any]:
-        """調整網格區間或追加投資。"""
-        bu_order_data: dict[str, Any] = {}
+        """調整網格區間 / 網格數，可同時追加投資（body 為扁平結構）。"""
+        body: dict[str, Any] = {"buOrderId": bu_order_id}
         if upper_price is not None:
-            bu_order_data["top"] = str(upper_price)
+            body["top"] = str(upper_price)
         if lower_price is not None:
-            bu_order_data["bottom"] = str(lower_price)
-        if invest_increment is not None:
-            bu_order_data["investIncrement"] = str(invest_increment)
+            body["bottom"] = str(lower_price)
+        if grid_count is not None:
+            body["row"] = grid_count
+        if quote_invest is not None:
+            body["quoteInvest"] = str(quote_invest)
 
         return await self._request(
             "POST",
             "/api/v1/bot/orders/spotGrid/adjustParams",
-            body={"buOrderId": bu_order_id, "buOrderData": bu_order_data},
+            body=body,
+            signed=True,
+        )
+
+    async def invest_in_spot_grid(self, bu_order_id: str, quote_invest: float) -> dict[str, Any]:
+        """對運行中的網格追加投資，不改變區間。"""
+        return await self._request(
+            "POST",
+            "/api/v1/bot/orders/spotGrid/investIn",
+            body={"buOrderId": bu_order_id, "quoteInvest": str(quote_invest)},
             signed=True,
         )

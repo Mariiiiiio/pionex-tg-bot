@@ -4,6 +4,7 @@ from __future__ import annotations
 from telegram.ext import (
     Application,
     ApplicationBuilder,
+    CallbackQueryHandler,
     CommandHandler,
     MessageHandler,
     filters,
@@ -13,6 +14,7 @@ from src.ai.agent import AIAgent
 from src.bot.handlers import (
     balance_command,
     chat_handler,
+    confirm_callback,
     error_handler,
     help_command,
     monitor_command,
@@ -41,6 +43,8 @@ def build_application() -> Application:
         anthropic_api_key=settings.anthropic_api_key,
         pionex_client=pionex_client,
         model=settings.claude_model,
+        confirm_mode=settings.confirm_mode,
+        large_order_threshold=settings.large_order_threshold_usdt,
     )
 
     application = (
@@ -60,6 +64,7 @@ def build_application() -> Application:
     application.add_handler(CommandHandler("status", status_command))
     application.add_handler(CommandHandler("balance", balance_command))
     application.add_handler(CommandHandler("monitor", monitor_command))
+    application.add_handler(CallbackQueryHandler(confirm_callback, pattern=r"^(ok|no):"))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, chat_handler))
 
     application.add_error_handler(error_handler)
