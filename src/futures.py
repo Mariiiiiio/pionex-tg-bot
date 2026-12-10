@@ -226,3 +226,31 @@ def futures_write_specs(p: PionexClient, limits: RiskLimits, external_key_ids: f
                   margin_check(add=False)),
     ]
     return {s.name: s for s in specs}
+
+
+# ---- 對帳 ----
+
+async def reconcile(p: PionexClient, external_key_ids: frozenset[str], path: Path = audit.AUDIT_PATH) -> list[str]:
+    """比對稽核紀錄與 Pionex 實際狀態，回傳不一致的項目（空清單代表一致）。唯讀。"""
+    running = await p.list_bot_orders("futures_grid", "running")
+    finished = await p.list_bot_orders("futures_grid", "finished")
+    known = {b.get("buOrderId") for b in running + finished}
+    rows = audit.read(path)
+    executing = {r["id"]: r for r in rows if r.get("event") == "executing"}
+    created: set[str] = set()
+    issues = []
+    for r in rows:
+        if r.get("event") != "result" or r.get("id") not in executing:
+            continue
+        action = executing[r["id"]].get("action")
+        if r.get("status") == "unknown":
+            issues.append(f"結果未知：{action} {executing[r['id']].get('params')}，請到 Pionex App 確認")
+        elif action == CREATE and r.get("status") == "ok":
+            bu_id = (r.get("response") or {}).get("buOrderId")
+            created.add(bu_id)
+            if bu_id not in known:
+                issues.append(f"稽核紀錄顯示已開倉 {bu_id}，但 Pionex 查無此機器人")
+    for b in running:
+        if b.get("keyId") not in external_key_ids and b.get("buOrderId") not in created:
+            issues.append(f"{b.get('base')} {b.get('buOrderId')} 不是由本 bot 開的，但使用非舊 key，已計入 10% 上限")
+    return issues

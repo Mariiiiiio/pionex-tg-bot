@@ -25,7 +25,7 @@ from src.ai.agent import AIAgent
 from src.bot.monitor import all_bot_statuses
 from src.config import settings
 from src.utils.exceptions import UnauthorizedError
-from src.futures import Signal, record_signal
+from src.futures import Signal, reconcile, record_signal
 from src.writes import Proposal
 from src.utils.logger import logger
 
@@ -54,6 +54,7 @@ HELP_MESSAGE = """📋 可用指令
 /reset - 清空對話歷史
 /balance - 查詢餘額
 /monitor - 查看價格監控 daemon 狀態
+/reconcile - 比對稽核紀錄與 Pionex 的合約網格
 /signal {JSON} - 送入合約網格訊號（需啟用 FEATURE_FUTURES_GRID）
 
 💬 自然語言對話範例：
@@ -221,6 +222,21 @@ async def signal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
     record_signal(sig)
     await _chat_and_reply(update, context, f"[訊號] {sig.model_dump_json()}\n請檢查這個訊號，合理的話依訊號提出開倉。")
+
+
+@authorize
+async def reconcile_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/reconcile：比對稽核紀錄與 Pionex 實際的合約網格。"""
+    message = update.effective_message
+    if not message:
+        return
+    try:
+        issues = await reconcile(context.bot_data["pionex_client"], frozenset(settings.external_key_ids))
+    except Exception as e:
+        logger.exception("reconcile 失敗")
+        await message.reply_text(f"❌ 對帳失敗：{e}")
+        return
+    await message.reply_text("✅ 對帳一致。" if not issues else "⚠️ 對帳發現不一致：\n" + "\n".join(f"• {i}" for i in issues))
 
 
 def _rate_limited(user_data: dict[str, Any]) -> bool:

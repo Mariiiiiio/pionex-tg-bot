@@ -19,6 +19,7 @@ from src.bot.handlers import (
     error_handler,
     help_command,
     monitor_command,
+    reconcile_command,
     reset_command,
     signal_command,
     start_command,
@@ -68,6 +69,7 @@ def build_application() -> Application:
     application.add_handler(CommandHandler("balance", balance_command))
     application.add_handler(CommandHandler("monitor", monitor_command))
     application.add_handler(CommandHandler("signal", signal_command))
+    application.add_handler(CommandHandler("reconcile", reconcile_command))
     application.add_handler(CallbackQueryHandler(confirm_callback, pattern=r"^(ok|no):"))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, chat_handler))
 
