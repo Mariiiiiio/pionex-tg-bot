@@ -17,14 +17,14 @@ from anthropic import AsyncAnthropic
 from src.ai.prompts import SYSTEM_PROMPT
 from src.ai.tools import TOOLS
 from src.pionex.client import PionexClient
+from src.risk import Allowed, Decision
+from src.writes import Confirm, Proposal, Writes, WriteSpec
 from src.utils.exceptions import PionexAPIError
 from src.utils.logger import logger
 
 MAX_TOOL_USE_ITERATIONS = 10
 MAX_HISTORY_MESSAGES = 20
 
-WRITE_TOOLS = {"create_spot_grid_bot", "cancel_bot", "extract_profit", "adjust_spot_grid_bot", "invest_in_bot"}
-PENDING_NOTICE = "等待用戶按鈕確認：尚未執行。請告訴用戶點擊訊息下方的「✅ 確認執行」按鈕。"
 
 # 這些模型支援 server-side refusal fallback（其他模型不送此參數）
 _FALLBACK_MODEL_PREFIXES = ("claude-opus-5", "claude-fable-5", "claude-sonnet-5-5")
@@ -68,8 +68,6 @@ class AIAgent:
         self.client = AsyncAnthropic(api_key=anthropic_api_key)
         self.pionex = pionex_client
         self.model = model
-        self.confirm_mode = confirm_mode
-        self.large_order_threshold = large_order_threshold
 
         p = pionex_client
         self._handlers = {
@@ -82,57 +80,21 @@ class AIAgent:
                 i["symbol"], i["upper_price"], i["lower_price"], i["grid_count"], i["invest_quote"],
                 i.get("grid_type") or "arithmetic",
             ),
-            "create_spot_grid_bot": self._create_with_check,
             "list_running_bots": lambda i: p.list_spot_grid_orders(i.get("status") or "running"),
             "get_bot_details": lambda i: p.get_spot_grid_order(i["bu_order_id"]),
-            "cancel_bot": lambda i: p.cancel_spot_grid(i["bu_order_id"], i.get("close_sell_model") or "NOT_SELL"),
-            "extract_profit": lambda i: p.extract_spot_grid_profit(i["bu_order_id"], i["amount"]),
-            "adjust_spot_grid_bot": lambda i: p.adjust_spot_grid(
-                i["bu_order_id"], i.get("upper_price"), i.get("lower_price"),
-                i.get("grid_count"), i.get("quote_invest"),
-            ),
-            "invest_in_bot": lambda i: p.invest_in_spot_grid(i["bu_order_id"], i["quote_invest"]),
         }
-
-    def needs_confirmation(self, tool_name: str, tool_input: dict[str, Any]) -> bool:
-        """寫入操作是否必須經用戶按鈕確認（程式層強制，不依賴 prompt）。"""
-        if tool_name not in WRITE_TOOLS or self.confirm_mode == "never":
-            return False
-        if self.confirm_mode == "always" or tool_name == "cancel_bot":
-            return True
-        # large_only：投入金額達門檻才確認
-        amount = tool_input.get("invest_quote") or tool_input.get("quote_invest") or 0
-        return float(amount) >= self.large_order_threshold
+        self.writes = Writes(spot_write_specs(p), confirm_mode=confirm_mode,
+                             large_order_threshold=large_order_threshold)
 
     async def run_tool(self, tool_name: str, tool_input: dict[str, Any]) -> Any:
-        """直接執行工具（不經確認），找不到工具時拋 KeyError。"""
+        """直接執行唯讀工具，找不到工具時拋 KeyError。寫入一律走 self.writes。"""
         return await self._handlers[tool_name](tool_input)
-
-    async def _create_with_check(self, i: dict[str, Any]) -> Any:
-        """建立前一律先呼叫 checkParams，驗證失敗會拋 PionexAPIError，不會下單。"""
-        grid_type = i.get("grid_type") or "arithmetic"
-        await self.pionex.check_spot_grid_params(
-            i["symbol"], i["upper_price"], i["lower_price"], i["grid_count"], i["invest_quote"], grid_type
-        )
-        return await self.pionex.create_spot_grid(
-            symbol=i["symbol"],
-            upper_price=i["upper_price"],
-            lower_price=i["lower_price"],
-            grid_count=i["grid_count"],
-            invest_quote=i["invest_quote"],
-            grid_type=grid_type,
-            trigger_price=i.get("trigger_price"),
-            trigger_direction=i.get("trigger_direction"),
-            stop_loss=i.get("stop_loss"),
-            take_profit=i.get("take_profit"),
-            close_sell_model=i.get("close_sell_model"),
-        )
 
     async def chat(
         self,
         user_message: str,
         history: list[dict[str, Any]] | None = None,
-    ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    ) -> tuple[str, list[dict[str, Any]], list[Proposal]]:
         """發送訊息給 Claude 並執行 tool use 循環。
 
         Returns:
@@ -140,7 +102,7 @@ class AIAgent:
         """
         messages: list[dict[str, Any]] = list(history or [])
         messages.append({"role": "user", "content": user_message})
-        pending: list[dict[str, Any]] = []
+        pending: list[Proposal] = []
 
         extra: dict[str, Any] = {}
         if self.model.startswith(_FALLBACK_MODEL_PREFIXES):
@@ -178,13 +140,15 @@ class AIAgent:
         logger.warning("達到 tool use 最大迭代次數")
         return "AI 思考時間過長，請簡化問題後再試。", trim_history(messages), pending
 
-    async def _call_tool(self, block: Any, pending: list[dict[str, Any]]) -> dict[str, Any]:
+    async def _call_tool(self, block: Any, pending: list[Proposal]) -> dict[str, Any]:
         name, tool_input = block.name, dict(block.input)
         logger.info(f"Executing tool: {name} with input: {tool_input}")
 
-        if self.needs_confirmation(name, tool_input):
-            pending.append({"tool": name, "input": tool_input})
-            return {"type": "tool_result", "tool_use_id": block.id, "content": PENDING_NOTICE}
+        if name in self.writes:
+            proposal, text = await self.writes.propose(name, tool_input, source="claude")
+            if proposal:
+                pending.append(proposal)
+            return {"type": "tool_result", "tool_use_id": block.id, "content": text}
 
         content, is_error = await self.execute(name, tool_input)
         return {"type": "tool_result", "tool_use_id": block.id, "content": content, "is_error": is_error}
@@ -202,3 +166,43 @@ class AIAgent:
         except Exception as e:
             logger.exception(f"執行 {name} 時發生例外")
             return f"系統錯誤：{type(e).__name__}", True
+
+
+def spot_write_specs(p: PionexClient) -> dict[str, WriteSpec]:
+    async def check_create(i: dict[str, Any]) -> Decision:
+        # checkParams 不通過會拋 PionexAPIError，由 Writes 轉成拒絕
+        await p.check_spot_grid_params(
+            i["symbol"], i["upper_price"], i["lower_price"], i["grid_count"], i["invest_quote"],
+            i.get("grid_type") or "arithmetic",
+        )
+        return Allowed()
+
+    async def create(i: dict[str, Any]) -> Any:
+        return await p.create_spot_grid(
+            symbol=i["symbol"],
+            upper_price=i["upper_price"],
+            lower_price=i["lower_price"],
+            grid_count=i["grid_count"],
+            invest_quote=i["invest_quote"],
+            grid_type=i.get("grid_type") or "arithmetic",
+            trigger_price=i.get("trigger_price"),
+            trigger_direction=i.get("trigger_direction"),
+            stop_loss=i.get("stop_loss"),
+            take_profit=i.get("take_profit"),
+            close_sell_model=i.get("close_sell_model"),
+        )
+
+    specs = [
+        WriteSpec("create_spot_grid_bot", "建立網格機器人", create, check_create, Confirm.SPOT_LEGACY, "invest_quote"),
+        WriteSpec("cancel_bot", "關閉網格機器人",
+                  lambda i: p.cancel_spot_grid(i["bu_order_id"], i.get("close_sell_model") or "NOT_SELL"),
+                  confirm=Confirm.SPOT_LEGACY),
+        WriteSpec("extract_profit", "提取利潤", lambda i: p.extract_spot_grid_profit(i["bu_order_id"], i["amount"]),
+                  confirm=Confirm.SPOT_LEGACY),
+        WriteSpec("adjust_spot_grid_bot", "調整網格參數", lambda i: p.adjust_spot_grid(
+            i["bu_order_id"], i.get("upper_price"), i.get("lower_price"), i.get("grid_count"), i.get("quote_invest"),
+        ), confirm=Confirm.SPOT_LEGACY, amount_key="quote_invest"),
+        WriteSpec("invest_in_bot", "追加投資", lambda i: p.invest_in_spot_grid(i["bu_order_id"], i["quote_invest"]),
+                  confirm=Confirm.SPOT_LEGACY, amount_key="quote_invest"),
+    ]
+    return {s.name: s for s in specs}

@@ -13,7 +13,6 @@
 from __future__ import annotations
 
 import time
-import uuid
 from collections import deque
 from typing import Any
 
@@ -25,6 +24,7 @@ from src.ai.agent import AIAgent
 from src.bot.monitor import bot_price_status
 from src.config import settings
 from src.utils.exceptions import UnauthorizedError
+from src.writes import Proposal
 from src.utils.logger import logger
 
 
@@ -63,15 +63,6 @@ HELP_MESSAGE = """📋 可用指令
 ⚠️ 安全提醒
 建立、調整、追加投資、提取利潤、關閉機器人前，
 都會跳出 ✅/❌ 按鈕，按下確認才會實際執行。"""
-
-TOOL_LABELS = {
-    "create_spot_grid_bot": "建立網格機器人",
-    "cancel_bot": "關閉網格機器人",
-    "extract_profit": "提取利潤",
-    "adjust_spot_grid_bot": "調整網格參數",
-    "invest_in_bot": "追加投資",
-}
-
 
 def authorize(func):
     """裝飾器：檢查用戶是否在白名單中。"""
@@ -186,17 +177,19 @@ async def chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     for i in range(0, len(response_text), 4000):
         await message.reply_text(response_text[i : i + 4000])
 
-    for action in pending:
-        action_id = uuid.uuid4().hex[:8]
-        user_data.setdefault("pending", {})[action_id] = action
-        params = "\n".join(f"• {k}: {v}" for k, v in action["input"].items() if v is not None)
-        await message.reply_text(
-            f"⚠️ 請確認：{TOOL_LABELS.get(action['tool'], action['tool'])}\n{params}",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("✅ 確認執行", callback_data=f"ok:{action_id}"),
-                InlineKeyboardButton("❌ 取消", callback_data=f"no:{action_id}"),
-            ]]),
-        )
+    for proposal in pending:
+        await send_proposal(message, proposal)
+
+
+async def send_proposal(message: Any, proposal: Proposal) -> None:
+    params = "\n".join(f"• {k}: {v}" for k, v in proposal.params.items() if v is not None)
+    await message.reply_text(
+        f"⚠️ 請確認：{proposal.spec.label}\n{params}\n\n按下確認時會重新檢查一次，{int(proposal.expires_at - time.time()) // 60} 分鐘內有效。",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("✅ 確認執行", callback_data=f"ok:{proposal.id}"),
+            InlineKeyboardButton("❌ 取消", callback_data=f"no:{proposal.id}"),
+        ]]),
+    )
 
 
 def _rate_limited(user_data: dict[str, Any]) -> bool:
@@ -220,21 +213,22 @@ async def confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     await query.answer()
 
     user_data = context.user_data if context.user_data is not None else {}
-    choice, _, action_id = query.data.partition(":")
-    action = user_data.get("pending", {}).pop(action_id, None)
-    if not action:
-        await query.edit_message_text("⌛ 此確認已失效（已處理過或 bot 已重啟），請重新下指令。")
-        return
+    choice, _, proposal_id = query.data.partition(":")
+    writes = context.bot_data["agent"].writes
 
-    label = TOOL_LABELS.get(action["tool"], action["tool"])
     if choice != "ok":
-        note = f"用戶按下取消，未執行「{label}」。"
-        await query.edit_message_text(f"❌ 已取消：{label}")
+        proposal = writes.discard(proposal_id)
+        if not proposal:
+            await query.edit_message_text("⌛ 此確認已失效（已處理過或 bot 已重啟），請重新下指令。")
+            return
+        note = f"用戶按下取消，未執行「{proposal.spec.label}」。"
+        await query.edit_message_text(f"❌ 已取消：{proposal.spec.label}")
     else:
-        agent: AIAgent = context.bot_data["agent"]
-        result, is_error = await agent.execute(action["tool"], action["input"])
-        note = f"用戶已按鈕確認「{label}」，執行{'失敗' if is_error else '成功'}：{result}"
-        await query.edit_message_text(f"{'❌' if is_error else '✅'} {label}\n{result[:3500]}")
+        label = writes.pending[proposal_id].spec.label if proposal_id in writes.pending else "動作"
+        outcome = await writes.commit(proposal_id, actor=f"tg:{update.effective_user.id}")
+        note = f"用戶已按鈕確認「{label}」，執行{'成功' if outcome.ok else '未成功'}：{outcome.text}"
+        icon = "✅" if outcome.ok else ("⚠️" if outcome.unknown else "❌")
+        await query.edit_message_text(f"{icon} {label}\n{outcome.text[:3500]}")
 
     # 讓 AI 下一輪知道結果
     user_data.setdefault("history", []).append({"role": "user", "content": f"[系統通知] {note}"})

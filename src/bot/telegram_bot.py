@@ -10,6 +10,7 @@ from telegram.ext import (
     filters,
 )
 
+from src import audit
 from src.ai.agent import AIAgent
 from src.bot.handlers import (
     balance_command,
@@ -78,6 +79,13 @@ async def _startup_hook(application: Application) -> None:
     if not settings.allowed_user_ids:
         logger.info("未設定 ALLOWED_USER_IDS，跳過監控 daemon")
         return
+
+    for row in audit.unfinished():
+        text = (f"⚠️ 上次執行「{row.get('action')}」時 bot 中斷，無法確認是否已在 Pionex 執行。\n"
+                f"參數：{row.get('params')}\n請到 Pionex App 確認，並避免重複下單。")
+        for uid in settings.allowed_user_ids:
+            await application.bot.send_message(uid, text)
+        audit.append({"event": "result", "id": row["id"], "status": "unknown", "error": "restart"})
 
     pionex_client: PionexClient = application.bot_data["pionex_client"]
     scheduler = start_monitor(
