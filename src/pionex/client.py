@@ -13,11 +13,24 @@ import json
 from typing import Any
 
 import httpx
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
+from tenacity import RetryCallState, retry, stop_after_attempt, wait_exponential
 
 from src.pionex.auth import build_signed_request
 from src.utils.exceptions import PionexAPIError
 from src.utils.logger import logger
+
+
+def _retry_safe_read(state: RetryCallState) -> bool:
+    """只重試 GET 的網路錯誤。
+
+    寫入請求可能已送達 Pionex 只是回應遺失，重送會重複開倉，所以一律不重試。
+    """
+    method = state.args[1] if len(state.args) > 1 else state.kwargs.get("method")
+    return (
+        method == "GET"
+        and state.outcome is not None
+        and isinstance(state.outcome.exception(), httpx.NetworkError)
+    )
 
 
 def _symbol_to_base_quote(symbol: str) -> tuple[str, str]:
@@ -65,7 +78,7 @@ class PionexClient:
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=1, max=10),
-        retry=retry_if_exception_type(httpx.NetworkError),
+        retry=_retry_safe_read,
         reraise=True,
     )
     async def _request(
@@ -302,16 +315,22 @@ class PionexClient:
             signed=True,
         )
 
+    async def list_bot_orders(self, bu_order_type: str, status: str = "running") -> list[dict[str, Any]]:
+        """列出指定類型的機器人，翻完所有分頁。任何一頁失敗就拋例外，不回傳不完整的清單。"""
+        params: dict[str, Any] = {"buOrderTypes": bu_order_type, "status": status}
+        results: list[dict[str, Any]] = []
+        for _ in range(100):
+            data = await self._request("GET", "/api/v1/bot/orders", params=params, signed=True)
+            results.extend(data.get("results") or [])
+            token = data.get("nextPageToken")
+            if not token:
+                return results
+            params = {**params, "pageToken": token}
+        raise PionexAPIError(code="PAGINATION", message="機器人清單超過 100 頁")
+
     async def list_spot_grid_orders(self, status: str = "running") -> list[dict[str, Any]]:
-        """列出網格機器人。status: 'running' / 'finished'"""
-        # ponytail: 只取第一頁，機器人超過一頁再接 pageToken
-        data = await self._request(
-            "GET",
-            "/api/v1/bot/orders",
-            params={"buOrderTypes": "spot_grid", "status": status},
-            signed=True,
-        )
-        return data.get("results") or []
+        """列出現貨網格機器人。status: 'running' / 'finished'"""
+        return await self.list_bot_orders("spot_grid", status)
 
     async def cancel_spot_grid(
         self,
