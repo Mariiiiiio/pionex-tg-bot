@@ -401,6 +401,10 @@ class PionexClient:
             signed=True,
         )
 
+    async def get_wallet_balances_full(self) -> dict[str, Any]:
+        """全帳戶資產（現貨、機器人、合約），totalInUsdt 為總資產。"""
+        return await self._request("GET", "/api/v1/wallet/balancesFull", signed=True)
+
     # ---- 合約網格 ----
     # 欄位型別對照官方 MCP 套件 @pionex/pionex-trade-mcp 與 Pionex Bot API 文件：
     # 價格與投資額是字串，row、leverage、保證金 amount、reduceNum 是數字。
