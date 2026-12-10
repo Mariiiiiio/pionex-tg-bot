@@ -432,6 +432,11 @@ class PionexClient:
             },
         }
 
+    async def get_futures_grid_ai_strategy(self, base: str, trend: str) -> dict[str, Any]:
+        base = base if base.endswith(".PERP") else f"{base}.PERP"
+        return await self._request("GET", "/api/v1/bot/orders/futuresGrid/aiStrategy",
+                                   params={"base": base, "quote": "USDT", "trend": trend}, signed=True)
+
     async def futures_grid_check_params(self, body: dict[str, Any]) -> dict[str, Any]:
         return await self._futures_grid("checkParams", body)
 

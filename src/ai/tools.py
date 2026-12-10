@@ -231,3 +231,83 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
 ]
+
+
+FUTURES_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "list_futures_grids",
+        "description": "列出運行中（含暫停）的合約網格機器人。",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_futures_grid_details",
+        "description": "取得單一合約網格的詳情：區間、槓桿、方向、持倉、保證金、強平估計價、累計資金費。",
+        "input_schema": {"type": "object", "properties": {"bu_order_id": _BOT_ID}, "required": ["bu_order_id"]},
+    },
+    {
+        "name": "get_futures_ai_recommended_grid",
+        "description": "取得 Pionex AI 推薦的合約網格區間與格數。方向用訊號給的 trend。",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "symbol": {"type": "string", "description": "幣種，例如 BTC、TSLAX"},
+                "trend": {"type": "string", "enum": ["long", "short", "no_trend"]},
+            },
+            "required": ["symbol", "trend"],
+        },
+    },
+    {
+        "name": "futures_grid_create",
+        "description": (
+            "依訊號開合約網格。必須帶 signal_id；trend 必須等於訊號方向，leverage 不能高於訊號建議。"
+            "系統會自動檢查名目上限、強平距離、幣種白名單，不通過會回傳拒絕原因。"
+            "通過後需用戶按鈕確認才會開倉。"
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "signal_id": {"type": "string", "description": "訊號 ID"},
+                "trend": {"type": "string", "enum": ["long", "short", "no_trend"]},
+                "leverage": {"type": "integer", "minimum": 1, "maximum": 10},
+                "top": {"type": "string", "description": "網格上限價格"},
+                "bottom": {"type": "string", "description": "網格下限價格"},
+                "row": {"type": "integer", "minimum": 2, "description": "網格數"},
+                "quote_investment": {"type": "string", "description": "投資額 USDT（保證金，不含槓桿），最多 2 位小數"},
+            },
+            "required": ["signal_id", "trend", "leverage", "top", "bottom", "row", "quote_investment"],
+        },
+    },
+    {
+        "name": "futures_grid_cancel",
+        "description": "關閉合約網格：平倉並換成 USDT。不可逆，需用戶按鈕確認。",
+        "input_schema": {"type": "object", "properties": {"bu_order_id": _BOT_ID}, "required": ["bu_order_id"]},
+    },
+    {
+        "name": "futures_grid_pause",
+        "description": "立即暫停合約網格（停止掛單）。需用戶按鈕確認。",
+        "input_schema": {"type": "object", "properties": {"bu_order_id": _BOT_ID}, "required": ["bu_order_id"]},
+    },
+    {
+        "name": "futures_grid_resume",
+        "description": "恢復已暫停的合約網格。系統會檢查恢復後的強平距離。需用戶按鈕確認。",
+        "input_schema": {"type": "object", "properties": {"bu_order_id": _BOT_ID}, "required": ["bu_order_id"]},
+    },
+    {
+        "name": "futures_grid_add_margin",
+        "description": "追加保證金（USDT），會降低強平風險，但計入 10% 名目上限。需用戶按鈕確認。",
+        "input_schema": {
+            "type": "object",
+            "properties": {"bu_order_id": _BOT_ID, "amount": {"type": "number", "exclusiveMinimum": 0}},
+            "required": ["bu_order_id", "amount"],
+        },
+    },
+    {
+        "name": "futures_grid_reduce_margin",
+        "description": "減少保證金（USDT）。減少後強平距離低於 15% 會被拒絕。需用戶按鈕確認。",
+        "input_schema": {
+            "type": "object",
+            "properties": {"bu_order_id": _BOT_ID, "amount": {"type": "number", "exclusiveMinimum": 0}},
+            "required": ["bu_order_id", "amount"],
+        },
+    },
+]

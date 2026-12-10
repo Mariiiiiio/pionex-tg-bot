@@ -14,10 +14,11 @@ from typing import Any
 
 from anthropic import AsyncAnthropic
 
-from src.ai.prompts import SYSTEM_PROMPT
-from src.ai.tools import TOOLS
+from src.ai.prompts import FUTURES_PROMPT, SYSTEM_PROMPT
+from src.ai.tools import FUTURES_TOOLS, TOOLS
+from src.futures import futures_write_specs
 from src.pionex.client import PionexClient
-from src.risk import Allowed, Decision
+from src.risk import Allowed, Decision, RiskLimits
 from src.writes import Confirm, Proposal, Writes, WriteSpec
 from src.utils.exceptions import PionexAPIError
 from src.utils.logger import logger
@@ -64,7 +65,9 @@ class AIAgent:
         model: str = "claude-opus-5-5",
         confirm_mode: str = "always",
         large_order_threshold: float = 0.0,
+        futures: tuple[RiskLimits, frozenset[str]] | None = None,
     ) -> None:
+        """futures=(風控上限, 舊 key 的 keyId)。None 代表合約網格功能關閉。"""
         self.client = AsyncAnthropic(api_key=anthropic_api_key)
         self.pionex = pionex_client
         self.model = model
@@ -83,8 +86,17 @@ class AIAgent:
             "list_running_bots": lambda i: p.list_spot_grid_orders(i.get("status") or "running"),
             "get_bot_details": lambda i: p.get_spot_grid_order(i["bu_order_id"]),
         }
-        self.writes = Writes(spot_write_specs(p), confirm_mode=confirm_mode,
-                             large_order_threshold=large_order_threshold)
+        registry = spot_write_specs(p)
+        self.tools, self.system = TOOLS, SYSTEM_PROMPT
+        if futures:
+            registry |= futures_write_specs(p, *futures)
+            self.tools, self.system = TOOLS + FUTURES_TOOLS, SYSTEM_PROMPT + FUTURES_PROMPT
+            self._handlers |= {
+                "list_futures_grids": lambda i: p.list_bot_orders("futures_grid"),
+                "get_futures_grid_details": lambda i: p.get_futures_grid_order(i["bu_order_id"]),
+                "get_futures_ai_recommended_grid": lambda i: p.get_futures_grid_ai_strategy(i["symbol"], i["trend"]),
+            }
+        self.writes = Writes(registry, confirm_mode=confirm_mode, large_order_threshold=large_order_threshold)
 
     async def run_tool(self, tool_name: str, tool_input: dict[str, Any]) -> Any:
         """直接執行唯讀工具，找不到工具時拋 KeyError。寫入一律走 self.writes。"""
@@ -117,8 +129,8 @@ class AIAgent:
             response = await self.client.messages.create(
                 model=self.model,
                 max_tokens=16000,
-                system=SYSTEM_PROMPT,
-                tools=TOOLS,
+                system=self.system,
+                tools=self.tools,
                 messages=messages,
                 cache_control={"type": "ephemeral"},
                 **extra,

@@ -20,6 +20,7 @@ from src.bot.handlers import (
     help_command,
     monitor_command,
     reset_command,
+    signal_command,
     start_command,
     status_command,
 )
@@ -46,6 +47,7 @@ def build_application() -> Application:
         model=settings.claude_model,
         confirm_mode=settings.confirm_mode,
         large_order_threshold=settings.large_order_threshold_usdt,
+        futures=(settings.risk_limits(), frozenset(settings.external_key_ids)) if settings.feature_futures_grid else None,
     )
 
     application = (
@@ -65,6 +67,7 @@ def build_application() -> Application:
     application.add_handler(CommandHandler("status", status_command))
     application.add_handler(CommandHandler("balance", balance_command))
     application.add_handler(CommandHandler("monitor", monitor_command))
+    application.add_handler(CommandHandler("signal", signal_command))
     application.add_handler(CallbackQueryHandler(confirm_callback, pattern=r"^(ok|no):"))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, chat_handler))
 

@@ -16,6 +16,7 @@ import time
 from collections import deque
 from typing import Any
 
+from pydantic import ValidationError
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
@@ -24,6 +25,7 @@ from src.ai.agent import AIAgent
 from src.bot.monitor import bot_price_status
 from src.config import settings
 from src.utils.exceptions import UnauthorizedError
+from src.futures import Signal, record_signal
 from src.writes import Proposal
 from src.utils.logger import logger
 
@@ -52,6 +54,7 @@ HELP_MESSAGE = """📋 可用指令
 /reset - 清空對話歷史
 /balance - 查詢餘額
 /monitor - 查看價格監控 daemon 狀態
+/signal {JSON} - 送入合約網格訊號（需啟用 FEATURE_FUTURES_GRID）
 
 💬 自然語言對話範例：
 • 「BTC 現在多少錢？」
@@ -158,6 +161,12 @@ async def chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await message.reply_text(f"⏳ 請求太頻繁，每分鐘上限 {settings.rate_limit_per_minute} 次，請稍後再試。")
         return
 
+    await _chat_and_reply(update, context, user_text)
+
+
+async def _chat_and_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, user_text: str) -> None:
+    message = update.effective_message
+    user_data = context.user_data if context.user_data is not None else {}
     agent: AIAgent = context.bot_data["agent"]
     history: list[dict[str, Any]] = user_data.get("history", [])
 
@@ -190,6 +199,28 @@ async def send_proposal(message: Any, proposal: Proposal) -> None:
             InlineKeyboardButton("❌ 取消", callback_data=f"no:{proposal.id}"),
         ]]),
     )
+
+
+@authorize
+async def signal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/signal {JSON}：手動送入外部訊號，交給 Claude 檢查並提出開倉。"""
+    message = update.effective_message
+    if not message or not message.text:
+        return
+    if not settings.feature_futures_grid:
+        await message.reply_text("合約網格功能未啟用（FEATURE_FUTURES_GRID=false）。")
+        return
+    raw = message.text.partition(" ")[2].strip()
+    try:
+        sig = Signal.model_validate_json(raw)
+    except ValidationError as e:
+        await message.reply_text(f"❌ 訊號格式錯誤，未處理：\n{e.errors()[0]['loc']} {e.errors()[0]['msg']}")
+        return
+    if sig.expires_at < time.time():
+        await message.reply_text("❌ 訊號已過期，未處理。")
+        return
+    record_signal(sig)
+    await _chat_and_reply(update, context, f"[訊號] {sig.model_dump_json()}\n請檢查這個訊號，合理的話依訊號提出開倉。")
 
 
 def _rate_limited(user_data: dict[str, Any]) -> bool:

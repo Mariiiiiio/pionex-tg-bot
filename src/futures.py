@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import time
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
 from src import audit
 from src.pionex.client import PionexClient
-from src.risk import AccountSnapshot
+from src.risk import AccountSnapshot, Allowed, Decision, Exposure, Rejected, RiskLimits, Trend, evaluate
+from src.writes import Params, WriteSpec
 
 CREATE = "futures_grid_create"
 INFLIGHT_WINDOW_S = 15 * 60
@@ -77,3 +80,149 @@ async def build_snapshot(client: PionexClient, external_key_ids: frozenset[str],
             notional += n
     notional += inflight_notional({b.get("buOrderId") for b in bots}, audit_path)
     return AccountSnapshot(total, notional, complete), bots
+
+
+# ---- 訊號 ----
+
+class Signal(BaseModel):
+    """外部訊號。開倉的方向與槓桿上限只能來自這裡，Claude 不能自己決定。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    signal_id: str = Field(min_length=1, max_length=64)
+    symbol: str
+    trend: Trend
+    leverage: int = Field(ge=1, le=10)  # 超過 10 直接拒收，不幫忙調低
+    expires_at: float
+    top: Decimal | None = None
+    bottom: Decimal | None = None
+    grid_count: int | None = None
+    invest_quote: Decimal | None = None
+    note: str | None = Field(default=None, max_length=500)
+
+    @field_validator("symbol")
+    @classmethod
+    def base_only(cls, v: str) -> str:
+        return v.upper().removesuffix(".PERP").removesuffix("_USDT_PERP").removesuffix("_USDT")
+
+
+def record_signal(sig: Signal, path: Path = audit.AUDIT_PATH) -> None:
+    audit.append({"event": "signal", "signal": sig.model_dump(mode="json")}, path)
+
+
+def find_signal(signal_id: str, path: Path = audit.AUDIT_PATH) -> tuple[Signal | None, bool]:
+    """回傳 (訊號, 是否已經用它開過倉)。結果未知的開倉也算用過。"""
+    rows = audit.read(path)
+    sig = next((Signal(**r["signal"]) for r in reversed(rows)
+                if r.get("event") == "signal" and r["signal"]["signal_id"] == signal_id), None)
+    executing = {r["id"] for r in rows if r.get("event") == "executing" and r.get("action") == CREATE
+                 and r["params"].get("signal_id") == signal_id}
+    used = any(r.get("event") == "result" and r.get("id") in executing and r.get("status") != "error"
+               for r in rows) or bool(executing - {r.get("id") for r in rows if r.get("event") == "result"})
+    return sig, used
+
+
+# ---- 寫入登錄項目 ----
+
+def _dec(v: Any) -> Decimal | None:
+    try:
+        d = Decimal(str(v))
+    except (InvalidOperation, TypeError):
+        return None
+    return d if d.is_finite() else None
+
+
+def _check_ok(resp: dict[str, Any]) -> list[str]:
+    return [] if resp.get("checkResult", True) else [f"Pionex 檢查未通過：{resp.get('reason') or '未說明原因'}"]
+
+
+def futures_write_specs(p: PionexClient, limits: RiskLimits, external_key_ids: frozenset[str],
+                        audit_path: Path = audit.AUDIT_PATH) -> dict[str, WriteSpec]:
+
+    async def bot_info(bu_order_id: str) -> tuple[str, str, Decimal]:
+        o = await p.get_futures_grid_order(bu_order_id)
+        return o["base"], o["buOrderData"]["trend"], Decimal(str(o["buOrderData"]["leverage"]))
+
+    async def judge(exposure: Exposure, extra: list[str]) -> Decision:
+        snapshot, _ = await build_snapshot(p, external_key_ids, audit_path)
+        d = evaluate(exposure, snapshot, limits)
+        reasons = tuple(extra) + (d.reasons if isinstance(d, Rejected) else ())
+        return Rejected(reasons) if reasons else Allowed()
+
+    # 開倉
+    async def check_create(i: Params) -> Decision:
+        sig, used = find_signal(str(i.get("signal_id")), audit_path)
+        if sig is None:
+            return Rejected(("找不到這個訊號，開倉必須對應一個已收到的訊號",))
+        if used:
+            return Rejected(("這個訊號已經開過倉",))
+        if time.time() > sig.expires_at:
+            return Rejected(("訊號已過期",))
+        body = create_body(i, sig)
+        check = await p.futures_grid_check_params(body)
+        price = await p.get_price(f"{sig.symbol}_USDT_PERP")
+        return await judge(Exposure(
+            symbol=sig.symbol, notional_delta=create_notional(i), trend=i["trend"], leverage=int(i["leverage"]),
+            signal_trend=sig.trend, signal_leverage=sig.leverage, check_liquidation=True, price=price,
+            liq_down=_dec(check.get("estimateLiquidationPriceDown")),
+            liq_up=_dec(check.get("estimateLiquidationPriceUp")),
+        ), [])
+
+    def create_body(i: Params, sig: Signal) -> dict[str, Any]:
+        return PionexClient.futures_grid_create_body(
+            base=sig.symbol, trend=i["trend"], leverage=int(i["leverage"]), top=_dec(i["top"]),
+            bottom=_dec(i["bottom"]), row=int(i["row"]),
+            # Pionex 只收到小數 2 位（實測 SOL checkParams 的錯誤訊息）
+            quote_investment=Decimal(str(i["quote_investment"])).quantize(Decimal("0.01"), ROUND_DOWN),
+        )
+
+    async def create(i: Params) -> Any:
+        sig, _ = find_signal(str(i["signal_id"]), audit_path)
+        assert sig is not None
+        return await p.futures_grid_create(create_body(i, sig))
+
+    # 既有機器人
+    async def check_pause(i: Params) -> Decision:
+        r = _check_ok(await p.futures_grid_pause(i["bu_order_id"], check=True))
+        return Rejected(tuple(r)) if r else Allowed()
+
+    async def check_resume(i: Params) -> Decision:
+        resp = await p.futures_grid_resume(i["bu_order_id"], check=True)
+        base, trend, lev = await bot_info(i["bu_order_id"])
+        price = await p.get_price(f"{base.removesuffix('.PERP')}_USDT_PERP")
+        return await judge(Exposure(
+            symbol=base.removesuffix(".PERP"), notional_delta=Decimal(0), trend=trend, check_liquidation=True,
+            price=price, liq_down=_dec(resp.get("estimateLiquidationPriceDown")),
+            liq_up=_dec(resp.get("estimateLiquidationPriceUp")),
+        ), _check_ok(resp))
+
+    def margin_check(add: bool):
+        async def check(i: Params) -> Decision:
+            resp = await p.futures_grid_margin(i["bu_order_id"], i["amount"], add=add, check=True)
+            base, trend, lev = await bot_info(i["bu_order_id"])
+            price = await p.get_price(f"{base.removesuffix('.PERP')}_USDT_PERP")
+            # 加保證金會讓 quoteInvestment 變大，保守地以 amount × 槓桿 計入上限
+            delta = Decimal(str(i["amount"])) * lev if add else Decimal(0)
+            return await judge(Exposure(
+                symbol=base.removesuffix(".PERP"), notional_delta=delta, trend=trend, check_liquidation=not add,
+                price=price, liq_down=_dec(resp.get("estimateLiquidationPriceDownAfter")),
+                liq_up=_dec(resp.get("estimateLiquidationPriceUpAfter")),
+            ), _check_ok(resp))
+        return check
+
+    specs = [
+        WriteSpec(CREATE, "開合約網格", create, check_create),
+        WriteSpec("futures_grid_cancel", "關閉合約網格（平倉換成 USDT）",
+                  lambda i: p.futures_grid_cancel(i["bu_order_id"])),
+        WriteSpec("futures_grid_pause", "暫停合約網格", lambda i: p.futures_grid_pause(i["bu_order_id"], check=False),
+                  check_pause),
+        WriteSpec("futures_grid_resume", "恢復合約網格", lambda i: p.futures_grid_resume(i["bu_order_id"], check=False),
+                  check_resume),
+        WriteSpec("futures_grid_add_margin", "追加合約保證金",
+                  lambda i: p.futures_grid_margin(i["bu_order_id"], i["amount"], add=True, check=False),
+                  margin_check(add=True)),
+        WriteSpec("futures_grid_reduce_margin", "減少合約保證金",
+                  lambda i: p.futures_grid_margin(i["bu_order_id"], i["amount"], add=False, check=False),
+                  margin_check(add=False)),
+    ]
+    return {s.name: s for s in specs}
