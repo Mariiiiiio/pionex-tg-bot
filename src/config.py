@@ -77,6 +77,15 @@ class Settings(BaseSettings):
     futures_max_notional_pct: Decimal = Field(default=Decimal("0.10"), gt=0, le=Decimal("0.10"))
     futures_min_liq_distance: Decimal = Field(default=Decimal("0.15"), ge=Decimal("0.15"), lt=1)
 
+    # Ora Probata 訊號接收（src/ora.py）；ORA_SIGNAL_KEY 留空 = 不啟用
+    ora_signal_key: str = Field(default="", description="Ora Probata 雷達頁「產生新的 key」")
+    ora_url: str = Field(default="http://127.0.0.1:8811", description="Docker 裡用 http://host.docker.internal:8811")
+    ora_mode: Literal["dry", "live"] = "dry"
+    ora_order_usdt: float = Field(default=10.0, gt=0, description="每筆開倉的名目金額（USDT）")
+    ora_max_open: int = Field(default=3, ge=1, description="同時最多幾個 Ora 倉位")
+    ora_max_age_min: int = Field(default=30, ge=1, description="訊號超過幾分鐘就不追")
+    ora_poll_seconds: int = Field(default=10, ge=2)
+
     # 日誌
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 

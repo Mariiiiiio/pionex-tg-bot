@@ -32,7 +32,7 @@ You:  「確認」
 Bot:  ✅ Grid bot created — ID: bu_xxxxxxxx
 ```
 
-> ⚠️ **Disclaimer**: This is a technical tool, not financial advice. Always start with small amounts. Automated trading carries risk of loss.
+> ⚠️ **Disclaimer**: This software is for education and research. It is not investment advice or a recommendation to trade. The authors run no signal service, manage no accounts, take no payment of any kind and have no referral or promotion deal with any exchange. Each user runs it with their own exchange key, chooses their own settings and decides alone whether it trades, at their own risk. Start in dry mode with small amounts, and check that the rules where you live allow automated trading.
 
 ---
 
@@ -209,6 +209,22 @@ pionex-tg-bot/
 | `LARGE_ORDER_THRESHOLD_USDT` | ❌ | `500` | Confirmation threshold (USDT) |
 | `RATE_LIMIT_PER_MINUTE` | ❌ | `20` | Max requests per user per minute |
 | `PIONEX_BASE_URL` | ❌ | `https://api.pionex.com` | Pionex API base URL |
+| `ORA_SIGNAL_KEY` | ❌ | — | Read key from your own Ora Probata; empty turns the signal intake off |
+| `ORA_URL` | ❌ | `http://127.0.0.1:8811` | Use `http://host.docker.internal:8811` inside Docker |
+| `ORA_MODE` | ❌ | `dry` | `dry` messages what it would do; `live` places futures orders |
+| `ORA_ORDER_USDT` | ❌ | `10` | Notional of each position |
+| `ORA_MAX_OPEN` | ❌ | `3` | Most Ora positions open at once |
+| `ORA_MAX_AGE_MIN` | ❌ | `30` | Older signals are skipped |
+
+### Ora Probata signal intake
+
+With `ORA_SIGNAL_KEY` set, the bot reads the trade plans of your own [Ora Probata](https://github.com/Mariiiiiio/Ora-Probata) on the same machine every 10 seconds and messages each step to the allowed users.
+
+- A market plan (or a limit plan once Ora reports it filled) opens a Pionex futures position of `ORA_ORDER_USDT`, then places the plan's stop as a trigger order on the exchange, so the position keeps its stop while Ora or this machine is off.
+- Ora's close of the plan cancels that stop and closes the position at market.
+- Each signal is handled once: its id is kept in `logs/ora_state.json`, and the Pionex `clientOrderId` is derived from it.
+- The first start begins after the latest signal; it never replays old ones. Signals older than `ORA_MAX_AGE_MIN` are skipped.
+- `ORA_MODE=dry` (the default) places nothing. Switch to `live` only after watching it in dry mode. The account must be in hedge mode (`OPENCLOSE`), and the key needs futures trading permission.
 
 ---
 
