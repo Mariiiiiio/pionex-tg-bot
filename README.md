@@ -222,6 +222,7 @@ With `ORA_SIGNAL_KEY` set, the bot reads the trade plans of your own [Ora Probat
 
 - A market plan (or a limit plan once Ora reports it filled) opens a Pionex futures position of `ORA_ORDER_USDT`, then places the plan's stop as a trigger order on the exchange, so the position keeps its stop while Ora or this machine is off.
 - Ora's close of the plan cancels that stop and closes the position at market.
+- Before opening, it reads the symbol's leverage on Pionex and the maintenance margin rate, and estimates the isolated liquidation distance as 1 / leverage minus that rate. If the plan's stop is not at least 0.5 percentage point inside it, the position would be liquidated before the stop, so the signal is skipped and the message names the highest leverage that would fit. This runs in dry mode too, so the Pionex key needs read access there as well.
 - Each signal is handled once: its id is kept in `logs/ora_state.json`, and the Pionex `clientOrderId` is derived from it.
 - The first start begins after the latest signal; it never replays old ones. Signals older than `ORA_MAX_AGE_MIN` are skipped.
 - `ORA_MODE=dry` (the default) places nothing. Switch to `live` only after watching it in dry mode. The account must be in hedge mode (`OPENCLOSE`), and the key needs futures trading permission.

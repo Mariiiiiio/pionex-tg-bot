@@ -1,7 +1,8 @@
 """Ora Probata 訊號接收：定時讀你本機 Ora Probata 的訊號 API（docs/signals.md），依交易計畫在 Pionex 合約開倉、
 掛止損、平倉。
 
-ORA_MODE=dry（預設）只把會做的動作傳到 Telegram，不下單；ORA_MODE=live 才會真的下單。每則訊號用固定的 id 處理一次
+ORA_MODE=dry（預設）只把會做的動作傳到 Telegram，不下單；ORA_MODE=live 才會真的下單。止損比估計的逐倉強平價還遠的
+訊號不開倉（槓桿沿用 Pionex 上各合約的設定，兩種模式都會檢查，所以 dry 也要能讀帳戶的 key）。每則訊號用固定的 id 處理一次
 （Pionex 的 clientOrderId 也會擋掉 2 小時內的重複單），開倉後止損單掛在交易所，Ora 或這台電腦停機時倉位仍有止損。
 """
 from __future__ import annotations
@@ -78,6 +79,29 @@ async def _spec(pionex: PionexClient, sym: str) -> dict[str, Any]:
     return (await pionex._request("GET", "/api/v1/common/symbols", params={"symbols": sym}))["symbols"][0]
 
 
+LIQ_BUFFER = 0.005  # ponytail: 止損觸發到成交的滑價與手續費留 0.5 個百分點；實單滑價量過後再調
+
+
+def liq_check(px: float, stop: float, lev: float, mmr: float) -> str | None:
+    """逐倉強平大約在反向 1/槓桿 − 維持保證金率 的地方。止損要在它前面（再留 LIQ_BUFFER）才開倉；
+    否則回傳跳過的原因，附上能接這則訊號的最高槓桿。"""
+    dist, liq = abs(stop / px - 1), 1 / lev - mmr
+    if dist <= liq - LIQ_BUFFER:
+        return None
+    fit = math.floor(1 / (dist + mmr + LIQ_BUFFER))
+    return (f"止損距離 {dist:.1%} 超過 {lev:g}x 逐倉的估計強平距離 {liq:.1%}，倉位會先被強平，不開倉；"
+            + (f"要接這類訊號，Pionex 上這個合約的槓桿要降到 {fit}x 以下" if fit >= 1 else "1x 也放不下這個止損"))
+
+
+async def _liq_inputs(pionex: PionexClient, sym: str, notional: float) -> tuple[float, float]:
+    """這個合約目前在 Pionex 上的槓桿，以及這個名目金額所在級距的維持保證金率。"""
+    got = await pionex._request("GET", "/uapi/v1/account/leverage", params={"symbol": sym}, signed=True)
+    lev = float(next(x["leverage"] for x in got["leverages"] if x["symbol"] == sym))  # 實測是 leverages 陣列，和官方 yaml 寫的不同
+    rows = (await pionex._request("GET", "/api/v1/common/riskTable", params={"symbol": sym}))["symbols"][0]["rows"]
+    mmr = next(float(r["maintMarginRatio"]) for r in rows if float(r["notionalLimit"]) >= notional)
+    return lev, mmr
+
+
 async def execute(a: dict[str, Any], st: dict[str, Any], pionex: PionexClient, live: bool) -> str:
     """執行一個動作並回傳要傳到 Telegram 的文字。live=False 時只模擬。"""
     tag = "" if live else "［模擬，沒有下單］"
@@ -88,6 +112,8 @@ async def execute(a: dict[str, Any], st: dict[str, Any], pionex: PionexClient, l
         size = size_for(settings.ora_order_usdt, a["px"], spec)
         if not size:
             return f"{tag}略過 {a['sym']}：ORA_ORDER_USDT={settings.ora_order_usdt} 不到最小下單量 {spec['minSizeMarket']}"
+        if why := liq_check(a["px"], a["stop"], *await _liq_inputs(pionex, a["sym"], size * a["px"])):
+            return f"{tag}略過 {a['sym']}：{why}"
         long_ = a["side"] == "long"
         ps, stop = ("LONG" if long_ else "SHORT"), f"{a['stop']:.{spec['quotePrecision']}f}"
         rec = {"sym": a["sym"], "side": a["side"], "size": size, "trigger": None, "live": live}
