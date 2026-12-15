@@ -41,14 +41,17 @@ def save_state(st: dict[str, Any]) -> None:
     os.replace(tmp, STATE)
 
 
-def decide(ev: dict[str, Any], st: dict[str, Any], now: float) -> dict[str, Any] | None:
-    """一則 Ora 事件 → 一個動作（open / close / skip），或 None（不相關）。不碰網路。"""
+def decide(ev: dict[str, Any], st: dict[str, Any], now: float, focus: list[str] = ()) -> dict[str, Any] | None:
+    """一則 Ora 事件 → 一個動作（open / close / skip），或 None（不相關）。不碰網路。
+    focus：Ora 的訊號關注清單（Pionex 合約代號）；有設定時只開清單內的倉，平倉不受影響。"""
     s = ev.get("sig")
     if not s or s["id"] in st["done"]:
         return None
     pid, typ = s["plan_id"], s["type"]
     if typ in ("plan.closed", "plan.cancelled"):
         return {"op": "close", "id": s["id"], "plan_id": pid, "why": s.get("why")} if pid in st["open"] else None
+    if focus and s["sym"] not in focus:
+        return {"op": "skip", "id": s["id"], "sym": s["sym"], "why": "不在 Ora 的訊號關注清單"}
     if typ == "plan.opened" and s["order"]["type"] == "limit":
         return {"op": "skip", "id": s["id"], "sym": s["sym"], "why": "Ora 掛限價單，成交時才開倉"}
     px = s["order"]["px"] if typ == "plan.opened" else s["px"]
@@ -222,7 +225,7 @@ async def poll(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.warning(f"Ora 訊號讀取失敗：{e}")
         return
     for ev in j["events"]:
-        if a := decide(ev, st, time.time()):
+        if a := decide(ev, st, time.time(), j.get("focus") or ()):
             st["done"] = (st["done"] + [a["id"]])[-2000:]
             try:
                 text = await execute(a, st, pionex, settings.ora_mode == "live")
