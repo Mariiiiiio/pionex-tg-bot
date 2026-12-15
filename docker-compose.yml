@@ -16,3 +16,20 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+
+  dashboard:
+    build: .
+    container_name: pionex-dashboard
+    restart: unless-stopped
+    command: ["python", "-m", "src.web_server"]
+    env_file:
+      - .env
+    volumes:
+      - ./logs:/app/logs:ro
+    environment:
+      - PYTHONUNBUFFERED=1
+      - ORA_URL=http://host.docker.internal:8811
+      - DASHBOARD_HOST=0.0.0.0
+    # 只開在主機的 127.0.0.1，區網連不到
+    ports:
+      - "127.0.0.1:8823:8823"

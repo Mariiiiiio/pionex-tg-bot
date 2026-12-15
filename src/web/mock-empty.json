@@ -1,0 +1,43 @@
+{
+ "updated": "2026-12-15T11:42:00",
+ "sources": {
+  "ora": {
+   "at": "2026-12-15T11:42:00",
+   "error": null
+  },
+  "bot": {
+   "at": "2026-12-15T11:42:00",
+   "error": null
+  },
+  "pionex": {
+   "at": "2026-12-15T11:42:00",
+   "error": null
+  }
+ },
+ "rows": [],
+ "grids": [
+  {
+   "base": "TSMX",
+   "type": "futures_grid",
+   "trend": "long",
+   "leverage": "5",
+   "bottom": "180",
+   "top": "240",
+   "invest": 20.0,
+   "notional": 100.0,
+   "profit": 3.41
+  }
+ ],
+ "signals": [],
+ "summary": {
+  "bad": 0,
+  "warn": 0,
+  "mode": "dry",
+  "bot_open": 0,
+  "max_open": 3,
+  "exposure": 100.0,
+  "pnl": 3.41,
+  "pnl_positions": 0,
+  "pnl_grids": 3.41
+ }
+}
