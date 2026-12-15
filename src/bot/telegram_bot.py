@@ -1,6 +1,7 @@
 """Telegram bot 主程式。將所有 handlers 註冊並啟動。"""
 from __future__ import annotations
 
+from telegram import BotCommand
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -64,15 +65,8 @@ def build_application() -> Application:
     application.bot_data["agent"] = agent
     application.bot_data["pionex_client"] = pionex_client
 
-    application.add_handler(CommandHandler("start", start_command))
-    application.add_handler(CommandHandler("help", help_command))
-    application.add_handler(CommandHandler("reset", reset_command))
-    application.add_handler(CommandHandler("status", status_command))
-    application.add_handler(CommandHandler("balance", balance_command))
-    application.add_handler(CommandHandler("monitor", monitor_command))
-    application.add_handler(CommandHandler("signal", signal_command))
-    application.add_handler(CommandHandler("reconcile", reconcile_command))
-    application.add_handler(CommandHandler("ora", ora_command))
+    for name, handler, _ in COMMANDS:
+        application.add_handler(CommandHandler(name, handler))
     application.add_handler(CallbackQueryHandler(confirm_callback, pattern=r"^(ok|no):"))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, chat_handler))
 
@@ -82,8 +76,23 @@ def build_application() -> Application:
     return application
 
 
+# 打 / 時 Telegram 跳出的選單，順序即顯示順序
+COMMANDS = [
+    ("status", status_command, "列出運行中的機器人"),
+    ("balance", balance_command, "查詢餘額"),
+    ("ora", ora_command, "Ora 計畫、倉位與最近訊號"),
+    ("monitor", monitor_command, "價格監控狀態"),
+    ("reconcile", reconcile_command, "比對稽核紀錄與 Pionex 合約網格"),
+    ("signal", signal_command, "送入合約網格訊號（JSON）"),
+    ("reset", reset_command, "清空對話歷史"),
+    ("help", help_command, "所有指令與用法"),
+    ("start", start_command, "啟動 bot"),
+]
+
+
 async def _startup_hook(application: Application) -> None:
     """應用程式啟動後，若有授權用戶則啟動價格監控 daemon 與 Ora 訊號接收。"""
+    await application.bot.set_my_commands([BotCommand(n, d) for n, _, d in COMMANDS])
     if settings.ora_signal_key and settings.allowed_user_ids:
         application.job_queue.run_repeating(ora.poll, interval=settings.ora_poll_seconds, first=5)
         logger.info(f"Ora 訊號接收已啟動：{settings.ora_url}，模式 {settings.ora_mode}")
