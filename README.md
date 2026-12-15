@@ -58,7 +58,7 @@ Bot:  ✅ Grid bot created — ID: bu_xxxxxxxx
 - Python 3.11+
 - A [Pionex](https://www.pionex.com) account with API key (Read + Bot Reading + Bot Trading — **never Withdraw**)
 - A [Telegram Bot Token](https://t.me/BotFather) from `@BotFather`
-- An [Anthropic API Key](https://console.anthropic.com/settings/keys)
+- A Claude subscription. Run `claude setup-token` and put the token in `CLAUDE_CODE_OAUTH_TOKEN`
 
 ### 1. Clone & Install
 
@@ -82,7 +82,7 @@ Open `.env` and fill in your keys:
 
 ```env
 TELEGRAM_BOT_TOKEN=1234567890:AAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-ANTHROPIC_API_KEY=sk-ant-api03-xxxxxxxxxx
+CLAUDE_CODE_OAUTH_TOKEN=from_claude_setup_token
 PIONEX_API_KEY=your_pionex_api_key
 PIONEX_API_SECRET=your_pionex_api_secret
 ALLOWED_USER_IDS=123456789          # your Telegram user ID from @userinfobot
@@ -199,7 +199,7 @@ pionex-tg-bot/
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `TELEGRAM_BOT_TOKEN` | ✅ | — | From `@BotFather` |
-| `ANTHROPIC_API_KEY` | ✅ | — | From console.anthropic.com |
+| `CLAUDE_CODE_OAUTH_TOKEN` | ✅ in Docker | — | From `claude setup-token` (Claude subscription login) |
 | `PIONEX_API_KEY` | ✅ | — | From Pionex → API Management |
 | `PIONEX_API_SECRET` | ✅ | — | Paired with API Key |
 | `ALLOWED_USER_IDS` | ✅ | — | Comma-separated Telegram user IDs |
@@ -252,7 +252,7 @@ docker-compose down           # stop
 fly launch
 fly secrets set \
   TELEGRAM_BOT_TOKEN=xxx \
-  ANTHROPIC_API_KEY=xxx \
+  CLAUDE_CODE_OAUTH_TOKEN=xxx \
   PIONEX_API_KEY=xxx \
   PIONEX_API_SECRET=xxx \
   ALLOWED_USER_IDS=123456789

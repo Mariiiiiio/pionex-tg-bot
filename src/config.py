@@ -57,7 +57,6 @@ class Settings(BaseSettings):
     )
 
     # Anthropic
-    anthropic_api_key: str = Field(..., description="Anthropic API key")
     claude_model: str = Field(
         default="claude-opus-5-5",
         description="Claude 模型 ID",

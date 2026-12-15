@@ -111,39 +111,54 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/reset 指令：清空對話歷史。"""
     if context.user_data is not None:
-        context.user_data["history"] = []
+        context.user_data.pop("session", None)
+        context.user_data.pop("notes", None)
     if update.effective_message:
         await update.effective_message.reply_text("✅ 對話歷史已清空。")
 
 
 @authorize
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/status 指令：列出運行中的機器人。"""
-    agent: AIAgent = context.bot_data["agent"]
+    """/status 指令：列出運行中的機器人。直接查 Pionex，不經過 Claude。"""
     if not update.effective_message:
         return
-
-    await context.bot.send_chat_action(
-        chat_id=update.effective_chat.id, action=ChatAction.TYPING
-    )
-
-    response, *_ = await agent.chat("列出我目前所有運行中的網格機器人，用簡潔的表格呈現。")
-    await update.effective_message.reply_text(response)
+    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
+    statuses = await all_bot_statuses(context.bot_data["pionex_client"])
+    await update.effective_message.reply_text(format_statuses(statuses) if statuses else "目前沒有運行中的機器人。")
 
 
 @authorize
 async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/balance 指令：查詢餘額。"""
-    agent: AIAgent = context.bot_data["agent"]
+    """/balance 指令：查詢餘額。直接查 Pionex，不經過 Claude。"""
     if not update.effective_message:
         return
+    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
+    pionex = context.bot_data["pionex_client"]
+    wallet, balances = await pionex.get_wallet_balances_full(), await pionex.get_balance()
+    await update.effective_message.reply_text(format_balance(wallet, balances))
 
-    await context.bot.send_chat_action(
-        chat_id=update.effective_chat.id, action=ChatAction.TYPING
-    )
 
-    response, *_ = await agent.chat("查詢我的帳戶餘額，只列出有餘額的幣種。")
-    await update.effective_message.reply_text(response)
+def format_balance(wallet: dict[str, Any], balances: list[dict[str, Any]]) -> str:
+    lines = [f"💰 總資產約 {float(wallet.get('totalInUsdt') or 0):,.2f} USDT（現貨、機器人、套利、合約合計）", "", "現貨帳戶："]
+    held = [b for b in balances if float(b.get("free") or 0) + float(b.get("frozen") or 0) > 0]
+    lines += [f"• {b['coin']}：可用 {float(b['free']):,.6g}，凍結 {float(b['frozen']):,.6g}" for b in held] or ["• 沒有餘額"]
+    return "\n".join(lines)
+
+
+def format_statuses(statuses: list[tuple[str, dict[str, Any] | None | Exception]]) -> str:
+    lines = [f"共 {len(statuses)} 個機器人：\n"]
+    for bu_order_id, st in statuses:
+        if isinstance(st, Exception):
+            lines.append(f"❌ {bu_order_id} — 查詢失敗：{st}")
+        elif not st:
+            lines.append(f"❓ {bu_order_id} — 資料不完整")
+        else:
+            lines.append(
+                f"{st['icon']} {st['symbol']}\n"
+                f"   現價 {st['price']:,.2f}｜區間 {st['lower']:,.2f}~{st['upper']:,.2f}\n"
+                f"   狀態：{st['note']}"
+            )
+    return "\n\n".join(lines)
 
 
 @authorize
@@ -172,20 +187,22 @@ async def _chat_and_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, us
     message = update.effective_message
     user_data = context.user_data if context.user_data is not None else {}
     agent: AIAgent = context.bot_data["agent"]
-    history: list[dict[str, Any]] = user_data.get("history", [])
+    # 按鈕確認的結果先接在這次訊息前面，讓 Claude 知道上一個動作做了沒
+    notes = user_data.pop("notes", [])
+    prompt = "\n".join([f"[系統通知] {n}" for n in notes] + [user_text])
 
     await context.bot.send_chat_action(
         chat_id=update.effective_chat.id, action=ChatAction.TYPING
     )
 
     try:
-        response_text, new_history, pending = await agent.chat(user_text, history)
+        response_text, session, pending = await agent.chat(prompt, user_data.get("session"))
     except Exception:
         logger.exception("AI agent 執行失敗")
         await message.reply_text("❌ 系統錯誤，請稍後再試或輸入 /reset")
         return
 
-    user_data["history"] = new_history
+    user_data["session"] = session
 
     for i in range(0, len(response_text), 4000):
         await message.reply_text(response_text[i : i + 4000])
@@ -296,7 +313,7 @@ async def confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await query.edit_message_text(f"{icon} {label}\n{outcome.text[:3500]}")
 
     # 讓 AI 下一輪知道結果
-    user_data.setdefault("history", []).append({"role": "user", "content": f"[系統通知] {note}"})
+    user_data.setdefault("notes", []).append(note)
 
 
 @authorize
@@ -335,21 +352,7 @@ async def monitor_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             await update.effective_message.reply_text("目前沒有運行中的機器人，無需監控。")
             return
 
-        lines = [f"共 {len(statuses)} 個機器人：\n"]
-        for bu_order_id, st in statuses:
-            if isinstance(st, Exception):
-                lines.append(f"❌ {bu_order_id} — 查詢失敗：{st}")
-                continue
-            if not st:
-                lines.append(f"❓ {bu_order_id} — 資料不完整")
-                continue
-            lines.append(
-                f"{st['icon']} {st['symbol']}\n"
-                f"   現價 {st['price']:,.2f}｜區間 {st['lower']:,.2f}~{st['upper']:,.2f}\n"
-                f"   狀態：{st['note']}"
-            )
-
-        await update.effective_message.reply_text("\n\n".join(lines))
+        await update.effective_message.reply_text(format_statuses(statuses))
 
     except Exception as e:
         logger.exception("monitor_command 執行失敗")
@@ -357,5 +360,7 @@ async def monitor_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """全域錯誤處理。"""
+    """全域錯誤處理：記錄後一定回覆使用者，不讓指令看起來沒反應。"""
     logger.exception(f"Update {update} 觸發錯誤：{context.error}")
+    if isinstance(update, Update) and update.effective_message:
+        await update.effective_message.reply_text("❌ 系統錯誤，請稍後再試")

@@ -2,17 +2,25 @@
 
 負責：
 1. 接收用戶訊息
-2. 與 Claude API 對話（含 tool use 循環）
+2. 透過 Claude Agent SDK（Claude Code）與 Claude 對話，使用訂閱登入的額度，不走 API key 計費
 3. 將 tool calls 派發給 PionexClient
 4. 寫入操作需確認時，不執行而是回傳待確認動作（由 Telegram 按鈕確認後再執行）
 """
 from __future__ import annotations
 
-import asyncio
 import json
 from typing import Any
 
-from anthropic import AsyncAnthropic
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ClaudeSDKError,
+    ResultMessage,
+    SdkMcpTool,
+    TextBlock,
+    create_sdk_mcp_server,
+    query,
+)
 
 from src.ai.prompts import FUTURES_PROMPT, SYSTEM_PROMPT
 from src.ai.tools import FUTURES_TOOLS, TOOLS
@@ -24,35 +32,13 @@ from src.utils.exceptions import PionexAPIError
 from src.utils.logger import logger
 
 MAX_TOOL_USE_ITERATIONS = 10
-MAX_HISTORY_MESSAGES = 20
+SERVER = "pionex"
 
-
-# 這些模型支援 server-side refusal fallback（其他模型不送此參數）
-_FALLBACK_MODEL_PREFIXES = ("claude-opus-5", "claude-fable-5", "claude-sonnet-5-5")
-
-
-def trim_history(messages: list[dict[str, Any]], limit: int = MAX_HISTORY_MESSAGES) -> list[dict[str, Any]]:
-    """保留最近的對話，並移除所有 thinking 區塊。
-
-    - 從純文字的 user 訊息開始切，避免開頭是沒有對應 tool_use 的 tool_result（API 會 400）
-    - thinking 區塊綁定原始對話前綴，截斷歷史後重送會被拒，所以跨回合一律不保留
-    """
-    start = max(len(messages) - limit, 0)
-    while start < len(messages) and not isinstance(messages[start].get("content"), str):
-        start += 1
-    trimmed = []
-    for msg in messages[start:]:
-        content = msg["content"]
-        if isinstance(content, list):
-            content = [b for b in content if _block_type(b) not in ("thinking", "redacted_thinking")]
-            if not content:
-                continue
-        trimmed.append({"role": msg["role"], "content": content})
-    return trimmed
-
-
-def _block_type(block: Any) -> str:
-    return block.get("type") if isinstance(block, dict) else getattr(block, "type", "")
+_ERROR_TEXT = {
+    "authentication_failed": "Claude 登入失效，請重新產生 CLAUDE_CODE_OAUTH_TOKEN（claude setup-token）。",
+    "billing_error": "Claude 訂閱方案無法使用，請確認登入的帳號有有效訂閱。",
+    "rate_limit": "Claude 訂閱額度暫時用完，請稍後再試。",
+}
 
 
 class AIAgent:
@@ -60,7 +46,6 @@ class AIAgent:
 
     def __init__(
         self,
-        anthropic_api_key: str,
         pionex_client: PionexClient,
         model: str = "claude-opus-5-5",
         confirm_mode: str = "always",
@@ -68,10 +53,8 @@ class AIAgent:
         futures: tuple[RiskLimits, frozenset[str]] | None = None,
     ) -> None:
         """futures=(風控上限, 舊 key 的 keyId)。None 代表合約網格功能關閉。"""
-        self.client = AsyncAnthropic(api_key=anthropic_api_key)
         self.pionex = pionex_client
         self.model = model
-
         p = pionex_client
         self._handlers = {
             "get_market_overview": lambda i: p.get_ticker(i["symbol"]),
@@ -105,65 +88,74 @@ class AIAgent:
     async def chat(
         self,
         user_message: str,
-        history: list[dict[str, Any]] | None = None,
-    ) -> tuple[str, list[dict[str, Any]], list[Proposal]]:
-        """發送訊息給 Claude 並執行 tool use 循環。
+        session: str | None = None,
+    ) -> tuple[str, str | None, list[Proposal]]:
+        """發送訊息給 Claude，工具由 Claude Code 在同一個程序內回呼。
+
+        session 是 Claude Code 的 session id，用來延續對話；None 代表新對話。
 
         Returns:
-            (Claude 最終回應文字, 更新後的對話歷史, 待用戶確認的寫入動作)
+            (Claude 最終回應文字, 新的 session id, 待用戶確認的寫入動作)
         """
-        messages: list[dict[str, Any]] = list(history or [])
-        messages.append({"role": "user", "content": user_message})
         pending: list[Proposal] = []
+        server = create_sdk_mcp_server(SERVER, tools=[self._sdk_tool(t, pending) for t in self.tools])
+        options = ClaudeAgentOptions(
+            model=self.model,
+            system_prompt=self.system,
+            mcp_servers={SERVER: server},
+            strict_mcp_config=True,
+            # 只給 Pionex 工具：關掉 Bash、讀寫檔案、上網等 Claude Code 內建工具，其他一律拒絕
+            tools=[],
+            allowed_tools=[f"mcp__{SERVER}__{t['name']}" for t in self.tools],
+            permission_mode="dontAsk",
+            setting_sources=[],
+            max_turns=MAX_TOOL_USE_ITERATIONS,
+            resume=session,
+            # 容器會從 .env 繼承 ANTHROPIC_API_KEY；清空它，Claude Code 才會用訂閱登入
+            env={"ANTHROPIC_API_KEY": ""},
+        )
 
-        extra: dict[str, Any] = {}
-        if self.model.startswith(_FALLBACK_MODEL_PREFIXES):
-            extra = {
-                "extra_headers": {"anthropic-beta": "server-side-fallback-2026-07-01"},
-                "extra_body": {"fallbacks": "default"},
-            }
+        texts: list[str] = []
+        error: str | None = None
+        result: ResultMessage | None = None
+        try:
+            async for msg in query(prompt=user_message, options=options):
+                if isinstance(msg, AssistantMessage):
+                    texts += [b.text for b in msg.content if isinstance(b, TextBlock)]
+                    error = msg.error or error
+                elif isinstance(msg, ResultMessage):
+                    result = msg
+        except ClaudeSDKError as e:
+            logger.error(f"Claude Code 執行失敗：{e}")
+            if "Not logged in" in str(e) or "/login" in str(e):
+                error = "authentication_failed"
+            elif not error:
+                return "⚠️ Claude 暫時無法回應，請稍後再試或輸入 /reset。", session, pending
 
-        for iteration in range(MAX_TOOL_USE_ITERATIONS):
-            logger.debug(f"AI iteration {iteration + 1}")
+        new_session = result.session_id if result else session
+        if error:
+            logger.error(f"Claude 回應錯誤：{error}")
+            return "⚠️ " + _ERROR_TEXT.get(error, f"Claude 暫時無法回應（{error}），請稍後再試。"), new_session, pending
+        if result and result.subtype == "error_max_turns":
+            logger.warning("達到 tool use 最大迭代次數")
+            return "AI 思考時間過長，請簡化問題後再試。", new_session, pending
+        text = (result.result if result and result.result else "") or (texts[-1] if texts else "")
+        return text or "（無回應）", new_session, pending
 
-            response = await self.client.messages.create(
-                model=self.model,
-                max_tokens=16000,
-                system=self.system,
-                tools=self.tools,
-                messages=messages,
-                cache_control={"type": "ephemeral"},
-                **extra,
-            )
-            # 整包 content 原樣接回（含 thinking 區塊），回合內保持 append-only
-            messages.append({"role": "assistant", "content": response.content})
+    def _sdk_tool(self, spec: dict[str, Any], pending: list[Proposal]) -> SdkMcpTool[Any]:
+        name = spec["name"]
 
-            if response.stop_reason == "refusal":
-                return "⚠️ 這個請求被 Claude 的安全機制拒絕，請換個說法。", trim_history(messages), pending
+        async def handler(args: dict[str, Any]) -> dict[str, Any]:
+            logger.info(f"Executing tool: {name} with input: {args}")
+            if name in self.writes:
+                proposal, text = await self.writes.propose(name, dict(args), source="claude")
+                if proposal:
+                    pending.append(proposal)
+                return {"content": [{"type": "text", "text": text}]}
+            content, is_error = await self.execute(name, dict(args))
+            return {"content": [{"type": "text", "text": content}], "is_error": is_error}
 
-            tool_blocks = [b for b in response.content if b.type == "tool_use"]
-            if response.stop_reason != "tool_use" or not tool_blocks:
-                text = "".join(b.text for b in response.content if b.type == "text")
-                return text or "（無回應）", trim_history(messages), pending
-
-            results = await asyncio.gather(*(self._call_tool(b, pending) for b in tool_blocks))
-            messages.append({"role": "user", "content": list(results)})
-
-        logger.warning("達到 tool use 最大迭代次數")
-        return "AI 思考時間過長，請簡化問題後再試。", trim_history(messages), pending
-
-    async def _call_tool(self, block: Any, pending: list[Proposal]) -> dict[str, Any]:
-        name, tool_input = block.name, dict(block.input)
-        logger.info(f"Executing tool: {name} with input: {tool_input}")
-
-        if name in self.writes:
-            proposal, text = await self.writes.propose(name, tool_input, source="claude")
-            if proposal:
-                pending.append(proposal)
-            return {"type": "tool_result", "tool_use_id": block.id, "content": text}
-
-        content, is_error = await self.execute(name, tool_input)
-        return {"type": "tool_result", "tool_use_id": block.id, "content": content, "is_error": is_error}
+        return SdkMcpTool(name=name, description=spec["description"], input_schema=spec["input_schema"], handler=handler)
 
     async def execute(self, name: str, tool_input: dict[str, Any]) -> tuple[str, bool]:
         """執行工具並把結果/錯誤轉成給 Claude 或用戶看的字串。"""
