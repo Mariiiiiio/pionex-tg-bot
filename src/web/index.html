@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ora × Pionex 對帳</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://rsms.me">
+<link rel="stylesheet" href="https://rsms.me/inter/inter.css">
+<style>
+:root {
+  --void: #000; --s1: #0c0c0d; --s2: #161618; --bone: #fff; --mist: #bdbdbd; --ash: #9a9a9a;
+  --iris: #8052ff; --saffron: #ffb829; --gain: #4cc38a; --loss: #f2655a;
+  --hl: rgba(255, 184, 41, .14); --hl-info: rgba(255, 255, 255, .07);
+  --font: InterVariable, Inter, "PingFang TC", "Noto Sans TC", ui-sans-serif, system-ui, sans-serif;
+}
+* { box-sizing: border-box; margin: 0; }
+html { background: var(--void); color: var(--bone); font-family: var(--font); font-feature-settings: "ss01" on, "tnum" on; -webkit-font-smoothing: antialiased; }
+body { max-width: 1280px; margin: 0 auto; padding: 0 24px 60px; font-size: 14px; font-weight: 300; line-height: 1.5; }
+:focus-visible { outline: 2px solid var(--saffron); outline-offset: 3px; border-radius: 4px; }
+.label { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .025em; color: var(--ash); }
+.num { text-align: right; font-weight: 400; white-space: nowrap; }
+.gain { color: var(--gain); } .loss { color: var(--loss); } .warn-text { color: var(--saffron); }
+
+.top { display: flex; align-items: center; gap: 24px; padding: 18px 0; flex-wrap: wrap; }
+.brand { display: flex; align-items: center; gap: 12px; font-weight: 400; }
+.sources { display: flex; gap: 18px; margin-left: auto; flex-wrap: wrap; color: var(--mist); }
+.src { display: inline-flex; align-items: center; gap: 6px; }
+.src i { width: 6px; height: 6px; border-radius: 9999px; background: var(--ash); }
+.src.err { color: var(--saffron); } .src.err i { background: var(--saffron); }
+.btn { background: var(--iris); color: var(--bone); border: 0; border-radius: 22.5px; padding: 12px 16px; font: 600 12px/1 var(--font); text-transform: uppercase; letter-spacing: .025em; cursor: pointer; }
+.btn:hover { filter: brightness(1.12); }
+
+.title { padding: 30px 0 24px; }
+.title .label { margin-bottom: 6px; }
+h1 { font-size: 42px; font-weight: 400; line-height: 1.2; letter-spacing: -.04em; }
+
+.kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 12px; }
+.panel { background: var(--s1); border-radius: 24px; padding: 24px; }
+.kpi .val { font-size: 27px; font-weight: 400; line-height: 1.2; margin: 6px 0 2px; letter-spacing: -.02em; }
+.kpi .sub { color: var(--mist); }
+.panel > .label { display: flex; justify-content: space-between; margin-bottom: 12px; }
+
+.stack { display: grid; gap: 12px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+table { width: 100%; border-collapse: separate; border-spacing: 0 2px; }
+th { text-align: left; padding: 0 12px 6px; }
+th.num { text-align: right; }
+thead tr.groups th { padding-bottom: 2px; color: var(--mist); }
+td { padding: 10px 12px; vertical-align: top; }
+th, td:not(.c-status) { white-space: nowrap; }
+tbody tr.row td:first-child { border-radius: 12px 0 0 12px; } tbody tr.row td:last-child { border-radius: 0 12px 12px 0; }
+tbody tr.row:hover td { background: var(--s2); }
+tr.grp td { padding: 18px 12px 6px; }
+.sym { font-weight: 400; white-space: nowrap; }
+.status { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: 9999px; flex: none; }
+.dot.bad { background: var(--saffron); } .dot.warn { box-shadow: inset 0 0 0 1.5px var(--saffron); }
+.dot.info { background: var(--ash); } .dot.ok { box-shadow: inset 0 0 0 1.5px var(--ash); }
+.lv-bad { color: var(--saffron); } .lv-warn { color: var(--bone); } .lv-info { color: var(--mist); } .lv-ok { color: var(--ash); }
+.why { display: none; color: var(--mist); margin-top: 2px; white-space: normal; }
+.nw { white-space: nowrap; }
+td.hl-bad, td.hl-warn { background: var(--hl); color: var(--saffron); }
+td.hl-info { background: var(--hl-info); }
+.dim { color: var(--ash); }
+.m-only { display: none; }
+
+.list > div { display: flex; gap: 12px; align-items: baseline; padding: 8px 0; }
+.list .num { margin-left: auto; }
+.nebula { width: 100%; height: 360px; display: block; }
+.empty-note { color: var(--mist); text-align: center; margin-top: -12px; }
+
+@media (max-width: 760px) {
+  body { padding: 0 12px 36px; }
+  .sources { order: 3; width: 100%; margin: 0; }
+  .btn { margin-left: auto; }
+  h1 { font-size: 27px; }
+  .kpis { grid-template-columns: 1fr 1fr; }
+  .panel { padding: 18px; border-radius: 18px; }
+  .pair { grid-template-columns: 1fr; }
+  .why { display: block; }
+  table, tbody, tr, td { display: block; } thead { display: none; }
+  .m-only { display: inline; }
+  .title { padding: 12px 0; }
+  .kpis { gap: 8px; margin-bottom: 8px; }
+  .kpi.panel { padding: 14px; }
+  .kpi .val { margin: 2px 0 0; }
+  tr.row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 12px; background: var(--s2); border-radius: 18px; padding: 12px 14px; margin-bottom: 8px; }
+  tr.row td { padding: 0; background: none !important; border-radius: 0 !important; }
+  tr.row td.c-status { grid-column: 1 / -1; order: -2; }
+  tr.row td.c-sym { order: -1; grid-column: span 2; } tr.row td.c-pnl { order: -1; }
+  tr.row td.c-side { display: none; }
+  tr.row td[data-k]::before { content: attr(data-k); margin-right: 6px; font-size: 12px; font-weight: 600; color: var(--ash); text-transform: uppercase; letter-spacing: .025em; }
+  tr.row td.num { text-align: left; }
+  tr.row td.c-pnl { text-align: right; }
+  tr.grp td { padding: 12px 2px 6px; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <span class="brand"><svg width="20" height="18" viewBox="0 0 22 20" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8052ff"/><stop offset="1" stop-color="#15846e"/></linearGradient></defs><path d="M11 1 21 19H1z" fill="url(#lg)"/></svg>Ora × Pionex</span>
+  <div class="sources" id="sources"></div>
+  <button class="btn" id="reload" type="button">重新整理</button>
+</header>
+<div id="app"></div>
+
+<script>
+const Q = new URLSearchParams(location.search);
+const SRC = Q.get('data') || 'dashboard.json';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const sym = s => esc(s.replace(/_USDT_PERP$/, ''));
+const SIDE = { long: '多', short: '空' };
+const hm = t => new Date(t).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
+const when = t => new Date(t).toLocaleString('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+const fx = (v, d = 2) => v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+const signed = v => v == null ? '<span class="dim">—</span>' : `<span class="${v >= 0 ? 'gain' : 'loss'}">${v >= 0 ? '+' : '−'}${fx(Math.abs(v))}</span>`;
+const ORA = { 'plan.opened': '開倉', limit: '等限價', 'plan.filled': '成交', 'plan.closed': '平倉', 'plan.cancelled': '取消' };
+const BOT = { live: '真單', dry: '模擬' };
+const STOP = { TRIGGERED: '已觸發', CANCELED: '已取消', SUBMITTED: '生效中', WAITING: '等待中', REJECTED: '被拒' };
+const GROUP = { bad: '要處理', warn: '留意', info: '說明', ok: '一致' };
+const SRC_NAME = { ora: 'Ora', bot: 'Bot 狀態檔', pionex: 'Pionex' };
+// 每種判定是哪幾格對不上，標色用
+const CELLS = { stopped: ['held', 'stop'], gone: ['held'], ora_closed: ['ora'], no_stop: ['stop'], foreign: ['ora', 'bot'],
+  unhandled: ['bot'], dry: ['held'], skipped: ['bot'], limit_wait: ['ora'], ok: [] };
+
+function cells(r) {
+  return {
+    ora: ORA[r.ora] || '—', bot: BOT[r.bot] || '—', held: r.held ? String(+r.held.toPrecision(6)) : '—',
+    stop: r.bot === 'live' ? `${STOP[r.stop] || '無'}${r.stop_px != null ? ` ${r.stop_px}` : ''}` : '—',
+    notional: r.notional ? fx(r.notional) : '—',
+  };
+}
+
+function table(rows) {
+  const head = `<tr class="groups"><th colspan="3"></th><th class="label">Ora</th><th class="label">Bot</th><th class="label" colspan="4">交易所</th></tr>
+       <tr><th class="label">狀態</th><th class="label">合約</th><th class="label">方向</th><th class="label">計畫</th><th class="label">紀錄</th><th class="label num">數量</th><th class="label">止損</th><th class="label num">名目</th><th class="label num">未實現損益</th></tr>`;
+  let body = '', last = null;
+  for (const r of rows) {
+    if (r.level !== last) {
+      const n = rows.filter(x => x.level === r.level).length;
+      body += `<tr class="grp"><td colspan="9" class="label">${GROUP[r.level]} · ${n}</td></tr>`;
+      last = r.level;
+    }
+    const c = cells(r), hl = k => CELLS[r.verdict].includes(k) ? ` hl-${r.level}` : '';
+    body += `<tr class="row" data-level="${r.level}">
+      <td class="c-status"><div class="status lv-${r.level}" title="${esc(r.why)}"><span class="dot ${r.level}"></span>${esc(r.label)}</div>${r.why ? `<div class="why">${esc(r.why)}</div>` : ''}</td>
+      <td class="c-sym sym">${sym(r.sym)}<span class="dim m-only"> ${SIDE[r.side]}</span></td>
+      <td class="c-side">${SIDE[r.side]}</td>
+      <td class="c-ora${hl('ora')}" data-k="Ora">${c.ora}</td>
+      <td class="c-bot${hl('bot')}" data-k="Bot">${c.bot}</td>
+      <td class="c-held num${hl('held')}" data-k="交易所數量">${c.held}</td>
+      <td class="c-stop${hl('stop')}" data-k="止損">${esc(c.stop)}</td>
+      <td class="c-notional num" data-k="名目">${c.notional}</td>
+      <td class="c-pnl num">${signed(r.pnl)}</td></tr>`;
+  }
+  return `<table><thead>${head}</thead><tbody>${body}</tbody></table>`;
+}
+
+const panel = (title, right, body) => `<div class="panel"><div class="label"><span>${title}</span><span>${right}</span></div>${body}</div>`;
+const grids = d => panel('網格機器人', '網格利潤 USDT', d.grids.length ? `<div class="list">${d.grids.map(g => `<div>
+  <span class="sym">${esc(g.base)}</span><span class="dim">${g.type === 'futures_grid' ? `合約 · ${{ long: '做多', short: '做空' }[g.trend] || '中性'} ${esc(g.leverage)}x` : '現貨'} · ${esc(g.bottom)}–${esc(g.top)}</span>
+  <span class="num">${signed(g.profit)}</span></div>`).join('')}</div>` : '<p class="dim">沒有在跑的網格機器人。</p>');
+const signals = d => panel('最近訊號', 'Ora', d.signals.length ? `<div class="list">${d.signals.map(s => `<div>
+  <span class="dim">${when(s.t)}</span><span>${ORA[s.type]} <span class="sym">${sym(s.sym)}</span> ${SIDE[s.side]}</span>
+  <span class="num">${s.ret != null ? `<span class="${s.ret >= 0 ? 'gain' : 'loss'}">${s.ret >= 0 ? '+' : '−'}${fx(Math.abs(s.ret * 100), 1)}%</span>` : ''}</span></div>`).join('')}</div>` : '<p class="dim">訊號 API 上線後還沒有交易訊號。</p>');
+
+function render(d) {
+  const s = d.summary;
+  document.getElementById('sources').innerHTML = Object.entries(d.sources).map(([k, v]) =>
+    `<span class="src${v.error ? ' err' : ''}"><i></i>${SRC_NAME[k]} ${v.at ? hm(v.at) : '未讀取'}${v.error ? ` · ${esc(v.error)}` : ''}</span>`).join('');
+  const todo = s.bad + s.warn, over = s.bot_open > s.max_open;
+  const title = !d.rows.length || !todo ? '三方一致' : `${s.bad ? `${s.bad} 筆要處理` : ''}${s.bad && s.warn ? '，' : ''}${s.warn ? `${s.warn} 筆留意` : ''}`;
+  let html = `<div class="title"><p class="label">對帳 · ${when(d.updated)} 更新</p><h1>${title}</h1></div>
+  <div class="kpis">
+    <div class="panel kpi"><p class="label">待處理</p><p class="val ${s.bad ? 'warn-text' : ''}">${todo}</p><p class="sub">${s.bad} 要處理 · ${s.warn} 留意</p></div>
+    <div class="panel kpi"><p class="label">Bot</p><p class="val">${s.mode === 'live' ? 'Live' : 'Dry'}</p><p class="sub"><span class="nw ${over ? 'warn-text' : ''}">倉位 ${s.bot_open} / ${s.max_open}${over ? ' 超過上限' : ''}</span> · <span class="nw">${s.mode === 'live' ? '會下單' : '不下單'}</span></p></div>
+    <div class="panel kpi"><p class="label">總曝險 USDT</p><p class="val">${fx(s.exposure)}</p><p class="sub">合約倉位加網格名目</p></div>
+    <div class="panel kpi"><p class="label">總損益 USDT</p><p class="val">${signed(s.pnl)}</p><p class="sub"><span class="nw">倉位 ${signed(s.pnl_positions)}</span> · <span class="nw">網格 ${signed(s.pnl_grids)}</span></p></div>
+  </div>`;
+  if (!d.rows.length) {
+    html += `<div class="stack">${panel('對帳', '0 列', '<canvas class="nebula" aria-hidden="true"></canvas><p class="empty-note">Ora 沒有進行中的計畫，bot 沒有記著倉位，交易所也沒有合約倉位。</p>')}<div class="pair">${grids(d)}${signals(d)}</div></div>`;
+  } else {
+    html += `<div class="stack">${panel('對帳', `${d.rows.length} 列`, table(d.rows))}<div class="pair">${grids(d)}${signals(d)}</div></div>`;
+  }
+  document.getElementById('app').innerHTML = html;
+  const c = document.querySelector('.nebula');
+  if (c) nebula(c);
+}
+
+function nebula(canvas) {
+  const ctx = canvas.getContext('2d'), C = ['#8052ff', '#ffb829', '#22d3ee', '#ff4fd8', '#4f7cff'];
+  const pick = () => C[Math.random() * C.length | 0], P = [];
+  while (P.length < 1400) {
+    const x = Math.random() * 2 - 1, y = Math.random() * 2 - 1, z = Math.random() * 2 - 1;
+    const r = Math.hypot(x, y / .72, z / .85);
+    if (r > 1 || Math.abs(x) < .05 || (r < .6 && Math.random() < .9)) continue;
+    if (Math.sin(y * 14 + Math.sin(z * 9) * 2) + Math.sin(z * 12 + x * 6) < -.6 && Math.random() < .7) continue;
+    P.push({ x, y, z, c: pick(), s: 1.5 + Math.random() * 2.5, a: Math.random() * 7, v: (Math.random() - .5) * .03 });
+  }
+  const D = Array.from({ length: 200 }, () => ({ x: Math.random(), y: Math.random(), c: pick(), s: 1 + Math.random() * 2, a: Math.random() * 7 }));
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const tri = (x, y, s, a, c) => {
+    ctx.strokeStyle = c; ctx.beginPath();
+    for (let k = 0; k < 3; k++) ctx.lineTo(x + Math.cos(a + k * 2.094) * s, y + Math.sin(a + k * 2.094) * s);
+    ctx.closePath(); ctx.stroke();
+  };
+  let t = 0;
+  (function frame() {
+    if (!canvas.isConnected) return;
+    const dpr = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+    if (canvas.width !== w * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h); ctx.lineWidth = 1;
+    ctx.globalAlpha = .22;
+    for (const d of D) tri(d.x * w, d.y * h, d.s, d.a + t * .002, d.c);
+    const R = Math.min(w, h) * .62, co = Math.cos(t * .0016), si = Math.sin(t * .0016);
+    for (const p of P) {
+      const X = p.x * co - p.z * si, Z = p.x * si + p.z * co, k = 1.6 / (2.4 - Z);
+      ctx.globalAlpha = .35 + .65 * (Z + 1) / 2;
+      tri(w / 2 + X * R * k, h / 2 + p.y * R * k, p.s * k, p.a += p.v, p.c);
+    }
+    t++;
+    if (!still) requestAnimationFrame(frame);
+  })();
+}
+
+const load = () => fetch(SRC, { cache: 'no-store' }).then(r => r.json()).then(render)
+  .catch(e => { document.getElementById('app').innerHTML = `<div class="title"><p class="label">讀不到資料</p><h1>離線</h1><p class="dim">${esc(e.message)}</p></div>`; });
+document.getElementById('reload').onclick = load;
+load();
+</script>
+</body>
+</html>

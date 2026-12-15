@@ -28,6 +28,11 @@ ENDPOINTS = [
     ("funding_rates", "/api/v1/market/fundingRates", {}, False),
     ("bot_orders_finished", "/api/v1/bot/orders", {"status": "finished"}, True),
     ("bot_orders_running", "/api/v1/bot/orders", {"status": "running"}, True),
+    ("bot_orders_running_spot_grid", "/api/v1/bot/orders", {"status": "running", "buOrderTypes": "spot_grid"}, True),
+    ("futures_positions", "/uapi/v1/account/positions", {}, True),
+    ("futures_open_orders", "/uapi/v1/trade/openOrders", {}, True),
+    ("futures_triggers", "/uapi/v1/trade/allTriggers", {"limit": 100}, True),
+    ("futures_history_orders", "/uapi/v1/trade/historyOrders", {}, True),
 ]
 
 
