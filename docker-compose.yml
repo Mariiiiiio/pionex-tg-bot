@@ -9,6 +9,8 @@ services:
       - ./logs:/app/logs
     environment:
       - PYTHONUNBUFFERED=1
+      # Ora 跑在本機，容器內的 127.0.0.1 是容器自己
+      - ORA_URL=http://host.docker.internal:8811
     healthcheck:
       test: ["CMD", "python", "-c", "import sys; sys.exit(0)"]
       interval: 30s

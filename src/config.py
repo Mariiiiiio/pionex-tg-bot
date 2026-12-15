@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import Field, field_validator
 from pydantic.fields import FieldInfo
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, DotEnvSettingsSource, EnvSettingsSource, SettingsConfigDict
 from pydantic_settings.main import PydanticBaseSettingsSource
 
 from src.risk import RiskLimits
@@ -15,19 +15,18 @@ from src.risk import RiskLimits
 _LIST_FIELDS = {"allowed_user_ids", "futures_allowed_symbols", "external_key_ids"}
 
 
-def _make_comma_sep_source(settings_cls: type) -> PydanticBaseSettingsSource:
-    """建立一個允許 ALLOWED_USER_IDS 使用逗號分隔格式的 env source。"""
-    from pydantic_settings import DotEnvSettingsSource
+def _comma_sep(base: type[PydanticBaseSettingsSource]) -> type[PydanticBaseSettingsSource]:
+    """讓清單欄位接受逗號分隔字串，交給 field_validator 處理。"""
 
-    class _Source(DotEnvSettingsSource):
+    class _Source(base):  # type: ignore[valid-type,misc]
         def prepare_field_value(
             self, field_name: str, field: FieldInfo, value: Any, value_is_complex: bool
         ) -> Any:
             if field_name in _LIST_FIELDS and isinstance(value, str):
-                return value  # 直接返回，交給 field_validator 處理
+                return value
             return super().prepare_field_value(field_name, field, value, value_is_complex)
 
-    return _Source(settings_cls, env_file=".env", env_file_encoding="utf-8")
+    return _Source
 
 
 class Settings(BaseSettings):
@@ -43,7 +42,12 @@ class Settings(BaseSettings):
 
     @classmethod
     def settings_customise_sources(cls, settings_cls, init_settings, **_kwargs):  # type: ignore[override]
-        return (init_settings, _make_comma_sep_source(settings_cls))
+        # 環境變數優先於 .env：Docker 容器裡沒有 .env 檔，設定由 compose 的 env_file 傳入
+        return (
+            init_settings,
+            _comma_sep(EnvSettingsSource)(settings_cls),
+            _comma_sep(DotEnvSettingsSource)(settings_cls, env_file=".env", env_file_encoding="utf-8"),
+        )
 
     # Telegram
     telegram_bot_token: str = Field(..., description="Telegram bot token from @BotFather")
