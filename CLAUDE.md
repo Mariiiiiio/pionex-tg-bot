@@ -10,7 +10,7 @@
 
 - Python 3.11+ (async/await)
 - `python-telegram-bot` v20+ (異步 Telegram bot 框架)
-- `anthropic` (Claude API SDK with tool use)
+- `claude-agent-sdk`（透過 Claude Code 使用訂閱登入，Pionex 工具以 in-process MCP 提供）
 - `httpx` (異步 HTTP client)
 - `pydantic-settings` (設定管理)
 - `loguru` (結構化日誌)

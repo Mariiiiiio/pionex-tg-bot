@@ -46,7 +46,6 @@ def build_application() -> Application:
     )
 
     agent = AIAgent(
-        anthropic_api_key=settings.anthropic_api_key,
         pionex_client=pionex_client,
         model=settings.claude_model,
         confirm_mode=settings.confirm_mode,

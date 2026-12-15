@@ -2,13 +2,13 @@
 python-telegram-bot[ext]==21.7
 
 # Claude AI SDK
-anthropic>=0.40.0
+claude-agent-sdk==0.2.194
 
 # Async HTTP client
 httpx==0.27.2
 
 # Settings management
-pydantic==2.9.2
+pydantic==2.14.4
 pydantic-settings==2.6.1
 
 # Structured logging
