@@ -21,7 +21,7 @@ def main() -> None:
     logger.info("=" * 60)
 
     if not settings.allowed_user_ids:
-        logger.warning("⚠️  警告：未設置 ALLOWED_USER_IDS，任何人都可使用此 bot！")
+        logger.warning("⚠️  未設置 ALLOWED_USER_IDS：所有人都會被拒絕，請在 .env 填入你的 Telegram user ID")
 
     application = build_application()
 

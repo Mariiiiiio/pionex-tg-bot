@@ -4,20 +4,25 @@ from __future__ import annotations
 from telegram.ext import (
     Application,
     ApplicationBuilder,
+    CallbackQueryHandler,
     CommandHandler,
     MessageHandler,
     filters,
 )
 
+from src import audit
 from src import ora
 from src.ai.agent import AIAgent
 from src.bot.handlers import (
     balance_command,
     chat_handler,
+    confirm_callback,
     error_handler,
     help_command,
     monitor_command,
+    reconcile_command,
     reset_command,
+    signal_command,
     start_command,
     status_command,
 )
@@ -42,6 +47,9 @@ def build_application() -> Application:
         anthropic_api_key=settings.anthropic_api_key,
         pionex_client=pionex_client,
         model=settings.claude_model,
+        confirm_mode=settings.confirm_mode,
+        large_order_threshold=settings.large_order_threshold_usdt,
+        futures=(settings.risk_limits(), frozenset(settings.external_key_ids)) if settings.feature_futures_grid else None,
     )
 
     application = (
@@ -61,6 +69,9 @@ def build_application() -> Application:
     application.add_handler(CommandHandler("status", status_command))
     application.add_handler(CommandHandler("balance", balance_command))
     application.add_handler(CommandHandler("monitor", monitor_command))
+    application.add_handler(CommandHandler("signal", signal_command))
+    application.add_handler(CommandHandler("reconcile", reconcile_command))
+    application.add_handler(CallbackQueryHandler(confirm_callback, pattern=r"^(ok|no):"))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, chat_handler))
 
     application.add_error_handler(error_handler)
@@ -77,6 +88,13 @@ async def _startup_hook(application: Application) -> None:
     if not settings.allowed_user_ids:
         logger.info("未設定 ALLOWED_USER_IDS，跳過監控 daemon")
         return
+
+    for row in audit.unfinished():
+        text = (f"⚠️ 上次執行「{row.get('action')}」時 bot 中斷，無法確認是否已在 Pionex 執行。\n"
+                f"參數：{row.get('params')}\n請到 Pionex App 確認，並避免重複下單。")
+        for uid in settings.allowed_user_ids:
+            await application.bot.send_message(uid, text)
+        audit.append({"event": "result", "id": row["id"], "status": "unknown", "error": "restart"})
 
     pionex_client: PionexClient = application.bot_data["pionex_client"]
     scheduler = start_monitor(

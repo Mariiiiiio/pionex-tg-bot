@@ -1,12 +1,18 @@
 """應用程式設定管理。所有環境變數透過 pydantic-settings 載入並驗證。"""
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import Field, field_validator
 from pydantic.fields import FieldInfo
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic_settings.main import PydanticBaseSettingsSource
+
+from src.risk import RiskLimits
+
+
+_LIST_FIELDS = {"allowed_user_ids", "futures_allowed_symbols", "external_key_ids"}
 
 
 def _make_comma_sep_source(settings_cls: type) -> PydanticBaseSettingsSource:
@@ -17,7 +23,7 @@ def _make_comma_sep_source(settings_cls: type) -> PydanticBaseSettingsSource:
         def prepare_field_value(
             self, field_name: str, field: FieldInfo, value: Any, value_is_complex: bool
         ) -> Any:
-            if field_name == "allowed_user_ids" and isinstance(value, str):
+            if field_name in _LIST_FIELDS and isinstance(value, str):
                 return value  # 直接返回，交給 field_validator 處理
             return super().prepare_field_value(field_name, field, value, value_is_complex)
 
@@ -49,7 +55,7 @@ class Settings(BaseSettings):
     # Anthropic
     anthropic_api_key: str = Field(..., description="Anthropic API key")
     claude_model: str = Field(
-        default="claude-sonnet-4-6",
+        default="claude-opus-5-5",
         description="Claude 模型 ID",
     )
 
@@ -63,6 +69,14 @@ class Settings(BaseSettings):
     confirm_mode: Literal["always", "never", "large_only"] = "large_only"
     large_order_threshold_usdt: float = Field(default=500.0, ge=0)
 
+    # 合約網格（預設關閉）。上限只能調得更嚴，不能放寬
+    feature_futures_grid: bool = False
+    futures_allowed_symbols: list[str] = Field(default_factory=list, description="允許開倉的幣種，例如 BTC,ETH,TSLAX")
+    external_key_ids: list[str] = Field(default_factory=list, description="舊 API key 的 keyId，這些機器人不算進上限")
+    futures_max_leverage: int = Field(default=10, ge=1, le=10)
+    futures_max_notional_pct: Decimal = Field(default=Decimal("0.10"), gt=0, le=Decimal("0.10"))
+    futures_min_liq_distance: Decimal = Field(default=Decimal("0.15"), ge=Decimal("0.15"), lt=1)
+
     # Ora Probata 訊號接收（src/ora.py）；ORA_SIGNAL_KEY 留空 = 不啟用
     ora_signal_key: str = Field(default="", description="Ora Probata 雷達頁「產生新的 key」")
     ora_url: str = Field(default="http://127.0.0.1:8811", description="Docker 裡用 http://host.docker.internal:8811")
@@ -74,6 +88,26 @@ class Settings(BaseSettings):
 
     # 日誌
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+
+    @field_validator("futures_allowed_symbols", "external_key_ids", mode="before")
+    @classmethod
+    def parse_str_list(cls, v: str | list[str] | None) -> list[str]:
+        if isinstance(v, str):
+            return [x.strip() for x in v.split(",") if x.strip()]
+        return list(v or [])
+
+    @field_validator("futures_allowed_symbols")
+    @classmethod
+    def upper_symbols(cls, v: list[str]) -> list[str]:
+        return [x.upper().removesuffix(".PERP") for x in v]
+
+    def risk_limits(self) -> RiskLimits:
+        return RiskLimits(
+            max_leverage=self.futures_max_leverage,
+            max_notional_pct=self.futures_max_notional_pct,
+            min_liq_distance=self.futures_min_liq_distance,
+            allowed_symbols=frozenset(self.futures_allowed_symbols),
+        )
 
     @field_validator("allowed_user_ids", mode="before")
     @classmethod
