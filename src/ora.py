@@ -170,6 +170,41 @@ async def _feed(after: int) -> dict[str, Any]:
         return r.json()
 
 
+SIG_WORD = {"plan.opened": "開倉", "plan.filled": "成交", "plan.closed": "平倉", "plan.cancelled": "取消"}
+
+
+def _name(sym: str, side: str) -> str:
+    return f"{sym.replace('_USDT_PERP', '')} {'多' if side == 'long' else '空'}"
+
+
+def report(events: list[dict[str, Any]], st: dict[str, Any]) -> str:
+    """/ora 的內容：Ora 進行中的計畫、這個 bot 記得的倉位、最近 5 則交易訊號。不碰網路。"""
+    sigs = [(e["t"], e["sig"]) for e in events if e.get("sig")]
+    last = {s["plan_id"]: s for _, s in sigs}
+    going = [s for s in last.values() if s["type"] in ("plan.opened", "plan.filled")]
+    live = settings.ora_mode == "live"
+    out = [f"📡 Ora 訊號｜模式 {settings.ora_mode}（{'真的下單' if live else '只說明，不下單'}）", "",
+           f"Ora 進行中的計畫：{len(going)}"]
+    out += [f"• {_name(s['sym'], s['side'])}（{s.get('strategy')}），止損 {s['stop']:g}"
+            + ("，掛限價單等成交" if s["type"] == "plan.opened" and s["order"]["type"] == "limit" else "") for s in going]
+    out += ["", f"Bot 記得的倉位：{len(st['open'])}／上限 {settings.ora_max_open}"]
+    out += [f"• {_name(r['sym'], r['side'])} {r['size']:g}{'' if r['live'] else '［模擬］'}" for r in st["open"].values()]
+    out += ["", "最近的交易訊號：" + ("" if sigs else "還沒有")]
+    for t, s in sigs[-5:][::-1]:
+        ret = f" {s['ret']:+.1%}" if s["type"] == "plan.closed" else ""
+        out.append(f"• {datetime.fromisoformat(t).astimezone():%m/%d %H:%M} {SIG_WORD[s['type']]} {_name(s['sym'], s['side'])}{ret}")
+    return "\n".join(out)
+
+
+async def all_events() -> list[dict[str, Any]]:
+    """Ora 訊號 API 上的全部事件，一頁 500 則。"""
+    evs, after = [], 0
+    while (j := await _feed(after))["events"]:
+        evs += j["events"]
+        after = j["next"]
+    return evs
+
+
 async def poll(context: ContextTypes.DEFAULT_TYPE) -> None:
     """JobQueue 每 ORA_POLL_SECONDS 秒呼叫一次。"""
     pionex: PionexClient = context.application.bot_data["pionex_client"]

@@ -7,6 +7,7 @@
 - /reset：清空對話歷史
 - /balance：查詢餘額
 - /monitor：價格監控狀態
+- /ora：Ora 訊號接收狀態
 - 自然語言訊息：交給 Claude AI agent 處理
 - 寫入操作的 ✅/❌ 按鈕：confirm_callback
 """
@@ -21,6 +22,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
 
+from src import ora
 from src.ai.agent import AIAgent
 from src.bot.monitor import all_bot_statuses
 from src.config import settings
@@ -55,6 +57,7 @@ HELP_MESSAGE = """📋 可用指令
 /balance - 查詢餘額
 /monitor - 查看價格監控 daemon 狀態
 /reconcile - 比對稽核紀錄與 Pionex 的合約網格
+/ora - Ora 進行中的計畫、bot 的倉位、最近的交易訊號
 /signal {JSON} - 送入合約網格訊號（需啟用 FEATURE_FUTURES_GRID）
 
 💬 自然語言對話範例：
@@ -222,6 +225,21 @@ async def signal_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
     record_signal(sig)
     await _chat_and_reply(update, context, f"[訊號] {sig.model_dump_json()}\n請檢查這個訊號，合理的話依訊號提出開倉。")
+
+
+@authorize
+async def ora_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/ora 指令：Ora 進行中的計畫、bot 記得的倉位、最近的交易訊號。"""
+    if not update.effective_message:
+        return
+    if not settings.ora_signal_key:
+        await update.effective_message.reply_text("還沒設定 ORA_SIGNAL_KEY，Ora 訊號接收沒有啟用。")
+        return
+    try:
+        text = ora.report(await ora.all_events(), ora.load_state())
+    except Exception as e:
+        text = f"⚠️ 讀不到 Ora（{settings.ora_url}）：{e}"
+    await update.effective_message.reply_text(text)
 
 
 @authorize
