@@ -22,7 +22,7 @@ from src.pionex.client import PionexClient
 from src.utils.exceptions import PionexAPIError
 
 PAGE = Path(__file__).with_name("web") / "index.html"
-TIMEOUT = 15
+TIMEOUT = 30
 LAST: dict[str, dict[str, Any]] = {}  # 每個來源上一次成功的資料，讀取失敗時沿用
 
 

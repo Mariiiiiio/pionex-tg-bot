@@ -26,7 +26,7 @@ from src import ora
 from src.ai.agent import AIAgent
 from src.bot.monitor import all_bot_statuses
 from src.config import settings
-from src.utils.exceptions import UnauthorizedError
+from src.utils.exceptions import PionexAPIError, UnauthorizedError
 from src.futures import Signal, reconcile, record_signal
 from src.writes import Proposal
 from src.utils.logger import logger
@@ -363,4 +363,7 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
     """全域錯誤處理：記錄後一定回覆使用者，不讓指令看起來沒反應。"""
     logger.exception(f"Update {update} 觸發錯誤：{context.error}")
     if isinstance(update, Update) and update.effective_message:
-        await update.effective_message.reply_text("❌ 系統錯誤，請稍後再試")
+        e = context.error
+        text = (f"❌ Pionex 回傳錯誤：{e.api_message}，請稍後再試" if isinstance(e, PionexAPIError)
+                else "❌ 系統錯誤，請稍後再試")
+        await update.effective_message.reply_text(text)
