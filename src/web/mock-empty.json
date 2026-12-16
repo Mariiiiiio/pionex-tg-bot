@@ -25,7 +25,26 @@
    "top": "240",
    "invest": 20.0,
    "notional": 100.0,
-   "profit": 3.41
+   "profit": 3.41,
+   "created": 1795251705486,
+   "detail": {
+    "price": 221.8,
+    "position": 0.42,
+    "avg_price": 214.37,
+    "upnl": 3.1206000000000027,
+    "liq_price": 163.2,
+    "liq_dist": 0.26420198376916143,
+    "liq_alert": false,
+    "margin": 23.85,
+    "extra_margin": 4.0,
+    "rows": 60,
+    "grid_type": "arithmetic",
+    "profit_24h": 0.31,
+    "trades_24h": 14,
+    "funding": -0.42,
+    "take_profit": "260",
+    "stop_loss": null
+   }
   }
  ],
  "signals": [],

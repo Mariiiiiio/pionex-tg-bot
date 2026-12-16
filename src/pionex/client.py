@@ -22,15 +22,15 @@ from src.utils.logger import logger
 
 
 def _retry_safe_read(state: RetryCallState) -> bool:
-    """只重試 GET 的網路錯誤。
+    """只重試 GET 的網路錯誤，以及 Pionex 驗證服務暫時沒回應（AUTH_UNAVAILABLE）。
 
     寫入請求可能已送達 Pionex 只是回應遺失，重送會重複開倉，所以一律不重試。
+    AUTH_UNAVAILABLE 實測只出現在 /api/v1/bot/orders，是 Pionex 那端的問題，重打就會過。
     """
     method = state.args[1] if len(state.args) > 1 else state.kwargs.get("method")
-    return (
-        method == "GET"
-        and state.outcome is not None
-        and isinstance(state.outcome.exception(), httpx.NetworkError)
+    e = state.outcome.exception() if state.outcome is not None else None
+    return method == "GET" and (
+        isinstance(e, httpx.NetworkError) or (isinstance(e, PionexAPIError) and e.code == "AUTH_UNAVAILABLE")
     )
 
 
@@ -77,8 +77,9 @@ class PionexClient:
         await self._client.aclose()
 
     @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=1, max=10),
+        # AUTH_UNAVAILABLE 實測約一半機率、最多連續 5 次，所以多試幾次、等短一點；最壞約 11 秒
+        stop=stop_after_attempt(6),
+        wait=wait_exponential(multiplier=0.5, min=0.5, max=4),
         retry=_retry_safe_read,
         reraise=True,
     )

@@ -68,6 +68,10 @@ td.hl-info { background: var(--hl-info); }
 
 .list > div { display: flex; gap: 12px; align-items: baseline; padding: 8px 0; }
 .list .num { margin-left: auto; }
+.list > .gitem { display: block; }
+.gline { display: flex; gap: 12px; align-items: baseline; }
+.facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 12px; margin-top: 10px; background: var(--s2); border-radius: 12px; padding: 12px 14px; }
+.facts dd { margin: 0; white-space: nowrap; }
 .nebula { width: 100%; height: 360px; display: block; }
 .empty-note { color: var(--mist); text-align: center; margin-top: -12px; }
 
@@ -79,6 +83,7 @@ td.hl-info { background: var(--hl-info); }
   .kpis { grid-template-columns: 1fr 1fr; }
   .panel { padding: 18px; border-radius: 18px; }
   .pair { grid-template-columns: 1fr; }
+  .facts { grid-template-columns: 1fr 1fr; }
   .why { display: block; }
   table, tbody, tr, td { display: block; } thead { display: none; }
   .m-only { display: inline; }
@@ -159,9 +164,27 @@ function table(rows) {
 }
 
 const panel = (title, right, body) => `<div class="panel"><div class="label"><span>${title}</span><span>${right}</span></div>${body}</div>`;
-const grids = d => panel('網格機器人', '網格利潤 USDT', d.grids.length ? `<div class="list">${d.grids.map(g => `<div>
-  <span class="sym">${esc(g.base)}</span><span class="dim">${g.type === 'futures_grid' ? `合約 · ${{ long: '做多', short: '做空' }[g.trend] || '中性'} ${esc(g.leverage)}x` : '現貨'} · ${esc(g.bottom)}–${esc(g.top)}</span>
-  <span class="num">${signed(g.profit)}</span></div>`).join('')}</div>` : '<p class="dim">沒有在跑的網格機器人。</p>');
+const px = v => v == null ? '—' : String(+(+v).toPrecision(6));
+const GRID_TYPE = { arithmetic: '等差', geometric: '等比' };
+function facts(x) {
+  const pairs = [
+    ['現價', px(x.price)],
+    ['強平價', x.liq_price == null ? '—' : `${px(x.liq_price)}${x.liq_dist != null ? ` · 距 ${fx(x.liq_dist * 100, 1)}%` : ''}`, x.liq_alert],
+    ['未實現損益 估', signed(x.upnl), false, true],
+    ['持倉 · 均價', x.position == null ? '—' : `${px(x.position)} @ ${px(x.avg_price)}`],
+    ['保證金', x.margin == null ? '—' : `${fx(x.margin)}${x.extra_margin ? ` · 含追加 ${px(x.extra_margin)}` : ''}`],
+    ['格數', `${x.rows ?? '—'}${GRID_TYPE[x.grid_type] ? ` · ${GRID_TYPE[x.grid_type]}` : ''}`],
+    ['24H 網格利潤', `${signed(x.profit_24h)}${x.trades_24h != null ? ` · ${x.trades_24h} 筆` : ''}`, false, true],
+    ['資金費', signed(x.funding), false, true],
+    ['止盈 · 止損', x.take_profit == null && x.stop_loss == null ? '未啟用' : `${px(x.take_profit)} · ${px(x.stop_loss)}`],
+  ];
+  return `<dl class="facts">${pairs.map(([k, v, alert, raw]) =>
+    `<div><dt class="label">${k}</dt><dd class="${alert ? 'warn-text' : ''}">${raw ? v : esc(v)}</dd></div>`).join('')}</dl>`;
+}
+const days = t => t ? Math.floor((Date.now() - t) / 864e5) : null;
+const grids = d => panel('網格機器人', '網格利潤 USDT', d.grids.length ? `<div class="list">${d.grids.map(g => `<div class="gitem"><div class="gline">
+  <span class="sym">${esc(g.base)}</span><span class="dim">${g.type === 'futures_grid' ? `合約 · ${{ long: '做多', short: '做空' }[g.trend] || '中性'} ${esc(g.leverage)}x` : '現貨'} · ${esc(g.bottom)}–${esc(g.top)}${days(g.created) != null ? ` · 運行 ${days(g.created)} 天` : ''}</span>
+  <span class="num">${signed(g.profit)}</span></div>${g.detail ? facts(g.detail) : ''}</div>`).join('')}</div>` : '<p class="dim">沒有在跑的網格機器人。</p>');
 const signals = d => panel('最近訊號', 'Ora', d.signals.length ? `<div class="list">${d.signals.map(s => `<div>
   <span class="dim">${when(s.t)}</span><span>${ORA[s.type]} <span class="sym">${sym(s.sym)}</span> ${SIDE[s.side]}</span>
   <span class="num">${s.ret != null ? `<span class="${s.ret >= 0 ? 'gain' : 'loss'}">${s.ret >= 0 ? '+' : '−'}${fx(Math.abs(s.ret * 100), 1)}%</span>` : ''}</span></div>`).join('')}</div>` : '<p class="dim">訊號 API 上線後還沒有交易訊號。</p>');

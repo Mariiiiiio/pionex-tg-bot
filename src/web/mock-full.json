@@ -234,7 +234,56 @@
    "top": "240",
    "invest": 20.0,
    "notional": 100.0,
-   "profit": 3.41
+   "profit": 3.41,
+   "created": 1795251705486,
+   "detail": {
+    "price": 221.8,
+    "position": 0.42,
+    "avg_price": 214.37,
+    "upnl": 3.1206000000000027,
+    "liq_price": 163.2,
+    "liq_dist": 0.26420198376916143,
+    "liq_alert": false,
+    "margin": 23.85,
+    "extra_margin": 4.0,
+    "rows": 60,
+    "grid_type": "arithmetic",
+    "profit_24h": 0.31,
+    "trades_24h": 14,
+    "funding": -0.42,
+    "take_profit": "260",
+    "stop_loss": null
+   }
+  },
+  {
+   "base": "1000BONK",
+   "type": "futures_grid",
+   "trend": "short",
+   "leverage": "10",
+   "bottom": "0.018",
+   "top": "0.026",
+   "invest": 30.0,
+   "notional": 300.0,
+   "profit": -1.27,
+   "created": 1797000000000,
+   "detail": {
+    "price": 0.02265,
+    "position": 12000.0,
+    "avg_price": 0.0213,
+    "upnl": -16.200000000000006,
+    "liq_price": 0.0241,
+    "liq_dist": 0.0640176600441501,
+    "liq_alert": true,
+    "margin": 18.4,
+    "extra_margin": 0.0,
+    "rows": 120,
+    "grid_type": "geometric",
+    "profit_24h": -0.08,
+    "trades_24h": 3,
+    "funding": 0.11,
+    "take_profit": null,
+    "stop_loss": null
+   }
   },
   {
    "base": "BTC",
@@ -245,7 +294,9 @@
    "top": "104000",
    "invest": 50.0,
    "notional": 50.0,
-   "profit": -0.37
+   "profit": -0.37,
+   "created": null,
+   "detail": null
   }
  ],
  "signals": [
@@ -296,9 +347,9 @@
   "mode": "dry",
   "bot_open": 8,
   "max_open": 3,
-  "exposure": 218.073,
-  "pnl": 3.22,
+  "exposure": 518.073,
+  "pnl": 1.95,
   "pnl_positions": 0.18,
-  "pnl_grids": 3.04
+  "pnl_grids": 1.77
  }
 }

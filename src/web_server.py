@@ -22,7 +22,7 @@ from src.pionex.client import PionexClient
 from src.utils.exceptions import PionexAPIError
 
 PAGE = Path(__file__).with_name("web") / "index.html"
-TIMEOUT = 15
+TIMEOUT = 30
 LAST: dict[str, dict[str, Any]] = {}  # 每個來源上一次成功的資料，讀取失敗時沿用
 
 
@@ -33,7 +33,10 @@ async def _pionex() -> dict[str, Any]:
             # ponytail: 只取最新 1000 張止損單；bot 的單比這更舊時會被誤判成缺止損，到時改成翻 nextPageCursor
             c._request("GET", "/uapi/v1/trade/allTriggers", params={"limit": 1000}, signed=True),
             c.list_spot_grid_orders("running"), c.list_bot_orders("futures_grid", "running"))
-    return {"positions": pos.get("positions") or [], "triggers": trig.get("triggers") or [], "grids": spot + fut}
+        bases = sorted({g["base"].removesuffix(".PERP") for g in fut})
+        prices = await asyncio.gather(*(c.get_price(f"{b}_USDT_PERP") for b in bases))
+    return {"positions": pos.get("positions") or [], "triggers": trig.get("triggers") or [], "grids": spot + fut,
+            "prices": {b: float(p) for b, p in zip(bases, prices)}}
 
 
 async def _state() -> dict[str, Any]:
@@ -59,9 +62,10 @@ async def snapshot(fetch: dict[str, Callable[[], Awaitable[Any]]] = FETCH, now: 
             LAST[name] = {"at": now, "data": r}
             sources[name] = {"at": now, "error": None}
     data = {k: (LAST.get(k) or {}).get("data") for k in fetch}
-    px = data["pionex"] or {"positions": [], "triggers": [], "grids": []}
+    px = data["pionex"] or {"positions": [], "triggers": [], "grids": [], "prices": {}}
     return view(data["ora"] or [], data["bot"] or {"cursor": None, "done": [], "open": {}}, px["positions"], px["triggers"],
-                px["grids"], mode=settings.ora_mode, max_open=settings.ora_max_open, sources=sources, updated=now)
+                px["grids"], mode=settings.ora_mode, max_open=settings.ora_max_open, sources=sources, updated=now,
+                prices=px.get("prices"))
 
 
 class Handler(BaseHTTPRequestHandler):
