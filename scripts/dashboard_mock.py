@@ -64,17 +64,27 @@ TRIGGERS = [{"triggerId": "t-eth", "state": "TRIGGERED"}, {"triggerId": "t-xrp",
             {"triggerId": "t-avax", "state": "WAITING"}]
 GRIDS = [
     {"base": "TSMX.PERP", "buOrderType": "futures_grid", "buOrderData": {
-        "trend": "long", "leverage": "5", "bottom": "180", "top": "240", "quoteInvestment": "20", "gridProfit": "3.41"}},
+        "trend": "long", "leverage": "5", "bottom": "180", "top": "240", "quoteInvestment": "20", "gridProfit": "3.41",
+        "position": "0.42", "positionOpenPrice": "214.37", "estimateLiquidationPriceDown": "163.2", "marginBalance": "23.85",
+        "extraMargin": "4", "row": 60, "gridType": "arithmetic", "gridProfit24h": "0.31", "trx24h": 14,
+        "fundingFeePayment": "-0.42", "stopProfitEnabled": True, "profitStop": "260", "stopLossEnabled": False},
+     "createTime": 1795251705486},
+    {"base": "1000BONK.PERP", "buOrderType": "futures_grid", "buOrderData": {
+        "trend": "short", "leverage": "10", "bottom": "0.018", "top": "0.026", "quoteInvestment": "30",
+        "gridProfit": "-1.27", "position": "12000", "positionOpenPrice": "0.0213", "estimateLiquidationPriceUp": "0.0241",
+        "marginBalance": "18.4", "extraMargin": "0", "row": 120, "gridType": "geometric", "gridProfit24h": "-0.08",
+        "trx24h": 3, "fundingFeePayment": "0.11"}, "createTime": 1797000000000},
     {"base": "BTC", "buOrderType": "spot_grid", "buOrderData": {
         "bottom": "88000", "top": "104000", "quoteInvestment": "50", "gridProfit": "-0.37"}},
 ]
+PRICES = {"TSMX": 221.8, "1000BONK": 0.02265}
 OK = {"at": NOW, "error": None}
 
 
 def main() -> None:
-    full = view(EVENTS, STATE, POSITIONS, TRIGGERS, GRIDS, mode="dry", max_open=3, updated=NOW, sources={
+    full = view(EVENTS, STATE, POSITIONS, TRIGGERS, GRIDS, mode="dry", max_open=3, updated=NOW, prices=PRICES, sources={
         "ora": OK, "bot": OK, "pionex": {"at": "2026-12-15T11:37:00", "error": "逾時 10 秒，顯示的是上一次的資料"}})
-    empty = view([], {"cursor": 0, "done": [], "open": {}}, [], [], GRIDS[:1], mode="dry", max_open=3, updated=NOW,
+    empty = view([], {"cursor": 0, "done": [], "open": {}}, [], [], GRIDS[:1], mode="dry", max_open=3, updated=NOW, prices=PRICES,
                  sources={"ora": OK, "bot": OK, "pionex": OK})
     for name, data in (("mock-full", full), ("mock-empty", empty)):
         (OUT / f"{name}.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")

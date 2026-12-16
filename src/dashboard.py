@@ -7,6 +7,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+from src.bot.monitor import LIQ_ALERT_DISTANCE, liq_distance
 from src.futures import grid_notional
 
 # 判定 → (等級, 短標籤, 說明)。順序就是畫面上的排序：要處理的在最上面。
@@ -89,20 +90,52 @@ def reconcile(events: list[dict[str, Any]], st: dict[str, Any], positions: list[
     return rows
 
 
-def _grid(g: dict[str, Any]) -> dict[str, Any]:
+def _num(d: dict[str, Any], k: str) -> float | None:
+    try:
+        return float(d[k])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _futures_detail(d: dict[str, Any], price: float | None) -> dict[str, Any]:
+    """合約網格的細項。未實現損益用現價和持倉均價估算，App 的數字可能因為用標記價格而略有差異。"""
+    trend, pos, avg = d.get("trend"), _num(d, "position"), _num(d, "positionOpenPrice")
+    sign = {"long": 1, "short": -1}.get(trend)
+    liq_key = {"long": "estimateLiquidationPriceDown", "short": "estimateLiquidationPriceUp"}.get(trend)
+    liq = _num(d, liq_key) if liq_key else None
+    dist = (liq_distance(Decimal(str(price)), trend or "", d.get("estimateLiquidationPriceDown"),
+                         d.get("estimateLiquidationPriceUp")) if price else None)
+    return {
+        "price": price, "position": pos, "avg_price": avg,
+        "upnl": (price - avg) * abs(pos) * sign if price and pos and avg and sign else None,
+        "liq_price": liq if liq else None, "liq_dist": float(dist) if dist is not None else None,
+        "liq_alert": dist is not None and dist < LIQ_ALERT_DISTANCE,
+        "margin": _num(d, "marginBalance"), "extra_margin": _num(d, "extraMargin"),
+        "rows": d.get("row"), "grid_type": d.get("gridType"),
+        "profit_24h": _num(d, "gridProfit24h"), "trades_24h": d.get("trx24h"),
+        "funding": _num(d, "fundingFeePayment"),
+        "take_profit": d.get("profitStop") if d.get("stopProfitEnabled") else None,
+        "stop_loss": d.get("lossStop") if d.get("stopLossEnabled") else None,
+    }
+
+
+def _grid(g: dict[str, Any], price: float | None = None) -> dict[str, Any]:
     d = g["buOrderData"]
     invest = float(d.get("quoteInvestment") or 0)
     return {"base": g["base"].removesuffix(".PERP"), "type": g["buOrderType"], "trend": d.get("trend"),
             "leverage": d.get("leverage"), "bottom": d.get("bottom"), "top": d.get("top"), "invest": invest,
-            "notional": float(grid_notional(g) or Decimal(str(invest))), "profit": float(d.get("gridProfit") or 0)}
+            "notional": float(grid_notional(g) or Decimal(str(invest))), "profit": float(d.get("gridProfit") or 0),
+            "created": g.get("createTime"),
+            "detail": _futures_detail(d, price) if g["buOrderType"] == "futures_grid" else None}
 
 
 def view(events: list[dict[str, Any]], st: dict[str, Any], positions: list[dict[str, Any]], triggers: list[dict[str, Any]],
          grids: list[dict[str, Any]], *, mode: str, max_open: int, sources: dict[str, dict[str, Any]],
-         updated: str) -> dict[str, Any]:
-    """網頁讀的 JSON。grids 是 /api/v1/bot/orders 的 results；sources 是每個來源的 {"at": ISO 時間, "error": 字串或 None}。"""
+         updated: str, prices: dict[str, float] | None = None) -> dict[str, Any]:
+    """網頁讀的 JSON。grids 是 /api/v1/bot/orders 的 results；prices 是合約網格的現價，鍵是 base（不含 .PERP）；
+    sources 是每個來源的 {"at": ISO 時間, "error": 字串或 None}。"""
     rows = reconcile(events, st, positions, triggers)
-    gs = [_grid(g) for g in grids]
+    gs = [_grid(g, (prices or {}).get(g["base"].removesuffix(".PERP"))) for g in grids]
     sigs = [{"t": e["t"], **e["sig"]} for e in events if e.get("sig")][-5:][::-1]
     pnl_pos = sum(r["pnl"] or 0 for r in rows)
     pnl_grid = sum(g["profit"] for g in gs)

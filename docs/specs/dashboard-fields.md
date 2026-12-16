@@ -29,7 +29,21 @@
 | 投入 USDT | `quoteInvestment` | 保留 | |
 | 名目 USDT | `grid_notional()`，也就是投資額乘以槓桿；現貨網格用投資額 | 保留，算總曝險 | 和 bot 的風控同一套算法 |
 | 網格利潤 USDT | `gridProfit` | 保留，算總損益 | 回應沒有未實現損益，這是已實現的 |
-| 24 小時利潤、資金費、強平價 | `gridProfit24h`、`fundingFeePayment`、`liquidationPrice` | 刪除 | 不影響對帳 |
+| 運行天數 | `createTime` | 保留 | |
+
+合約網格每筆另外列出細項。這些不進摘要，只放在該筆下方，方便和 App 對照：
+
+| 細項 | 來源欄位 | 理由 |
+|---|---|---|
+| 現價 | `/api/v1/market/tickers` 的 `close` | 算距強平和未實現損益 |
+| 強平價、距強平 | 做多用 `estimateLiquidationPriceDown`，做空用 `estimateLiquidationPriceUp` | 低於 15% 標色，和 bot 監控的警示門檻相同。`liquidationPrice` 實測是 0，不能用 |
+| 未實現損益（估算） | （現價 − `positionOpenPrice`）× `position`，做空反號 | 回應沒有這個欄位；用最新成交價，App 若用標記價格會略有差異；中性網格不算 |
+| 持倉、均價 | `position`、`positionOpenPrice` | |
+| 保證金 | `marginBalance`，括號內是 `extraMargin` | |
+| 格數 | `row`、`gridType` | |
+| 24 小時網格利潤和成交筆數 | `gridProfit24h`、`trx24h` | |
+| 資金費 | `fundingFeePayment` | |
+| 止盈、止損 | `profitStop`、`lossStop`，只在 `stopProfitEnabled`、`stopLossEnabled` 為真時顯示 | 實測有 `profitStop` 但開關是關的，照開關顯示「未啟用」 |
 
 ## 摘要條
 
