@@ -104,7 +104,10 @@ async def all_bot_statuses(pionex: PionexClient) -> list[tuple[str, dict[str, An
     out: list[tuple[str, dict[str, Any] | None | Exception]] = []
     for bot_order, fn in [(b, bot_price_status) for b in spot] + [(b, futures_status) for b in futures]:
         try:
-            out.append((bot_order.get("buOrderId", ""), await fn(pionex, bot_order)))
+            st = await fn(pionex, bot_order)
+            if st:
+                st["bot"] = bot_order  # /status 要用投資額、利潤等原始欄位
+            out.append((bot_order.get("buOrderId", ""), st))
         except Exception as e:
             out.append((bot_order.get("buOrderId", ""), e))
     return out

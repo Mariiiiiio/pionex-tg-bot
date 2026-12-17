@@ -124,7 +124,9 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
     await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
     statuses = await all_bot_statuses(context.bot_data["pionex_client"])
-    await update.effective_message.reply_text(format_statuses(statuses) if statuses else "目前沒有運行中的機器人。")
+    text = format_status_detail(statuses, time.time()) if statuses else "目前沒有運行中的機器人。"
+    for i in range(0, len(text), 4000):
+        await update.effective_message.reply_text(text[i : i + 4000])
 
 
 @authorize
@@ -143,6 +145,62 @@ def format_balance(wallet: dict[str, Any], balances: list[dict[str, Any]]) -> st
     held = [b for b in balances if float(b.get("free") or 0) + float(b.get("frozen") or 0) > 0]
     lines += [f"• {b['coin']}：可用 {float(b['free']):,.6g}，凍結 {float(b['frozen']):,.6g}" for b in held] or ["• 沒有餘額"]
     return "\n".join(lines)
+
+
+def _num(v: Any) -> float | None:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _bot_detail(st: dict[str, Any], now: float) -> str:
+    d = st["bot"].get("buOrderData") or {}
+    lines = [f"{st['icon']} {st['symbol']}"]
+    if created := _num(d.get("createTime") or st["bot"].get("createTime")):
+        hours = max(now - created / 1000, 0) / 3600
+        lines[0] += f"｜運行 {int(hours // 24)} 天 {int(hours % 24)} 小時"
+    invest, init = _num(d.get("quoteInvestment")), _num(d.get("initUsdtInvestment") or d.get("initQuoteInvestment"))
+    grid = {"arithmetic": "等差", "geometric": "等比"}.get(d.get("gridType", ""), d.get("gridType") or "")
+    if invest is not None:
+        lines.append(f"   投資 {invest:,.2f} USDT" + (f"（初始 {init:,.2f}）" if init else "")
+                     + (f"｜{d['row']} 格 {grid}" if d.get("row") else ""))
+    lines.append(f"   現價 {st['price']:,.2f}｜區間 {st['lower']:,.2f}~{st['upper']:,.2f}")
+    if (gp := _num(d.get("gridProfit"))) is not None:
+        gp24 = _num(d.get("gridProfit24h"))
+        lines.append(f"   網格利潤 {gp:+,.2f}" + (f"（24h {gp24:+,.2f}）" if gp24 is not None else ""))
+    pos, open_px = _num(d.get("position")), _num(d.get("positionOpenPrice"))
+    if pos and open_px:
+        signed = -abs(pos) if d.get("trend") == "short" else pos
+        lines.append(f"   持倉 {abs(pos):g} @ {open_px:,.2f}｜未實現 {signed * (st['price'] - open_px):+,.2f}（估算）")
+    fees = [(label, _num(d.get(k))) for label, k in (("資金費", "fundingFeePayment"), ("手續費", "totalFee"))]
+    if any(v is not None for _, v in fees):
+        lines.append("   " + "｜".join(f"{label} {v:+,.2f}" for label, v in fees if v is not None))
+    stops = [f"止盈 {d['profitStop']}" if d.get("stopProfitEnabled") and d.get("profitStop") else "",
+             f"止損 {d['lossStop']}" if d.get("stopLossEnabled") and d.get("lossStop") else ""]
+    if any(stops):
+        lines.append("   " + "｜".join(s for s in stops if s))
+    lines.append(f"   狀態：{st['note']}")
+    return "\n".join(lines)
+
+
+def format_status_detail(statuses: list[tuple[str, dict[str, Any] | None | Exception]], now: float) -> str:
+    """/status：每個機器人的投資、利潤、持倉與風險，開頭附合計。"""
+    ok = [st for _, st in statuses if isinstance(st, dict)]
+    datas = [st["bot"].get("buOrderData") or {} for st in ok]
+    total = sum(_num(d.get("quoteInvestment")) or 0 for d in datas)
+    gp = sum(_num(d.get("gridProfit")) or 0 for d in datas)
+    gp24 = sum(_num(d.get("gridProfit24h")) or 0 for d in datas)
+    head = f"📊 共 {len(statuses)} 個機器人｜投資合計 {total:,.2f} USDT\n網格利潤合計 {gp:+,.2f}（24h {gp24:+,.2f}）"
+    body = []
+    for bu_order_id, st in statuses:
+        if isinstance(st, Exception):
+            body.append(f"❌ {bu_order_id} — 查詢失敗：{st}")
+        elif not st:
+            body.append(f"❓ {bu_order_id} — 資料不完整")
+        else:
+            body.append(_bot_detail(st, now))
+    return "\n\n".join([head, *body])
 
 
 def format_statuses(statuses: list[tuple[str, dict[str, Any] | None | Exception]]) -> str:
