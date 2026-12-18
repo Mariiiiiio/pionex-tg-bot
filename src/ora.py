@@ -199,6 +199,13 @@ def report(events: list[dict[str, Any]], st: dict[str, Any]) -> str:
     return "\n".join(out)
 
 
+def notice(ev: dict[str, Any]) -> str | None:
+    """Ora 的每週研究（週日晚上一則）原文轉給使用者；其他沒有 sig 的提醒不轉。"""
+    if ev.get("kind") != "weekly":
+        return None
+    return f"📚 {ev.get('title', '每週研究')}\n{ev.get('body', '')}\n\n完整清單在 Ora 的復盤頁「每週研究」。"
+
+
 async def all_events() -> list[dict[str, Any]]:
     """Ora 訊號 API 上的全部事件，一頁 500 則。"""
     evs, after = [], 0
@@ -225,6 +232,7 @@ async def poll(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.warning(f"Ora 訊號讀取失敗：{e}")
         return
     for ev in j["events"]:
+        text = notice(ev)
         if a := decide(ev, st, time.time(), j.get("focus") or ()):
             st["done"] = (st["done"] + [a["id"]])[-2000:]
             try:
@@ -233,7 +241,7 @@ async def poll(context: ContextTypes.DEFAULT_TYPE) -> None:
                 text = f"⚠️ Ora 訊號 {a['id']} 執行失敗，請到 Pionex 確認：{e}"
         st["cursor"] = ev["id"]
         save_state(st)  # 先記下已處理，才通知：通知失敗也不會重複下單
-        if a:
+        if text:
             logger.info(text)
             for uid in settings.allowed_user_ids:
                 try:
